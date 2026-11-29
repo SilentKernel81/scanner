@@ -1011,7 +1011,7 @@ function renderReviewQueueStrip(item) {
     strip.innerHTML = thumbs + more;
     strip.hidden = false;
     const active = strip.querySelector('.review-queue-thumb.is-current');
-    if (active && active.scrollIntoView) active.scrollIntoView({block: 'nearest', inline: 'center'});
+    if (active && active.scrollIntoView) active.scrollIntoView({block: 'nearest', inline: 'nearest'});
 }
 
 socket.on('review_queue_update', function(data) {
