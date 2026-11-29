@@ -2652,7 +2652,7 @@ input[type="radio"] {
    ============================================================================ */
 
 .main-content.is-reviewing {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
 }
 
 .main-content.is-reviewing > .column {
@@ -2661,6 +2661,7 @@ input[type="radio"] {
 
 .main-content.is-reviewing .card-info {
     position: static;
+    min-width: 0;
 }
 
 .review-live-bar {
@@ -2712,12 +2713,13 @@ input[type="radio"] {
     font-variant-numeric: tabular-nums;
 }
 
-/* Queue thumbnail strip */
+/* Queue thumbnail strip: wraps every 10 cards onto a new row, never overflowing sideways */
 .review-queue-strip {
-    display: flex;
-    align-items: center;
+    display: grid;
+    grid-template-columns: repeat(10, minmax(0, 64px));
     gap: 8px;
-    overflow-x: auto;
+    max-height: 316px;
+    overflow-y: auto;
     padding: 8px 10px;
     margin-bottom: 14px;
     border: 1px solid var(--border);
@@ -2728,8 +2730,7 @@ input[type="radio"] {
 
 .review-queue-thumb {
     position: relative;
-    flex: 0 0 auto;
-    width: 56px;
+    width: 100%;
     padding: 3px;
     border: 2px solid var(--border);
     border-radius: var(--radius-sm);
@@ -2797,8 +2798,9 @@ input[type="radio"] {
 .review-queue-dot.is-info { background: var(--info); }
 
 .review-queue-more {
-    flex: 0 0 auto;
-    padding: 6px 10px;
+    grid-column: 1 / -1;
+    justify-self: start;
+    padding: 4px 10px;
     border: 1px dashed var(--border-strong);
     border-radius: var(--radius-sm);
     font-size: 12px;
@@ -3355,6 +3357,10 @@ input[type="radio"] {
 }
 
 @media (max-width: 600px) {
+    .review-queue-strip {
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+    }
+
     .review-body,
     .main-content.is-reviewing .review-body {
         grid-template-columns: 1fr;
