@@ -2713,10 +2713,10 @@ input[type="radio"] {
     font-variant-numeric: tabular-nums;
 }
 
-/* Queue thumbnail strip: wraps every 10 cards onto a new row, never overflowing sideways */
+/* Queue thumbnail strip: dynamically fills the row based on browser width and wraps downward */
 .review-queue-strip {
     display: grid;
-    grid-template-columns: repeat(10, minmax(0, 64px));
+    grid-template-columns: repeat(auto-fill, minmax(58px, 1fr));
     gap: 8px;
     max-height: 316px;
     overflow-y: auto;
@@ -3357,10 +3357,6 @@ input[type="radio"] {
 }
 
 @media (max-width: 600px) {
-    .review-queue-strip {
-        grid-template-columns: repeat(5, minmax(0, 1fr));
-    }
-
     .review-body,
     .main-content.is-reviewing .review-body {
         grid-template-columns: 1fr;
