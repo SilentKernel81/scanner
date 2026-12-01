@@ -382,7 +382,7 @@ class Identification:
         reading_capture.remember('rotated', foil_image if foil_image is not None else image, rotated)
         card = reading['card']
         # (decide.accept_printing's needs_ocr: the picture alone with OCR on - the second half of the guards, decide.confirm_by_ocr, through ocr_agrees)
-        if reading['path'] == 'image' and (ocr_on or reading.get('needs_ocr')):
+        if reading['path'] in ('image', 'tiebreak') and (ocr_on or reading.get('needs_ocr')):
             # The picture ALONE decided (the collector line did not name the printing it chose): with OCR on, its name must agree before the card is added - whatever the strip
             # said. A card newer than the card data is in neither the data nor the index, and its best match is another card's printing (a third Codex review of 2026-10-20);
             # and a strip naming ANOTHER existing printing is a contradiction the picture alone must not overrule unconfirmed (a fourth). Not agreeing: the card is in doubt,
@@ -393,10 +393,14 @@ class Identification:
         reading_record.note('decision', accepted=True)
         # The finish, as the 'foil' field the server's finish rule (Game.suggested_finish) has always taken: an unread marker stays 'unknown'
         foil = {'foil': 'foil', 'regular': 'non-foil'}.get(reading['finish']['finish'], 'unknown')
+        reader = EVIDENCE_READER if reading['path'] == 'strong' or reading.get('tiebreak_source') == 'collector_number' else PICTURE_READER
         info = {'name': card['name'], 'collector_number': card['number'], 'set_code': card['set_code'], 'foil': foil,
-                'printing_id': card['id'], 'reader': EVIDENCE_READER if reading['path'] == 'strong' else PICTURE_READER}
-        self.log(f"Picture and strip: {card['name']} [{card['set_code']} {card['number']}] ({reading['path']}, "
-                 f"{'strip ' + reading['strip']['set'] + ' ' + reading['strip']['number'] if reading['strip']['number'] else 'no strip'})")
+                'printing_id': card['id'], 'reader': reader}
+        if reading['path'] == 'tiebreak':
+            self.log(f"Pre-modern tiebreak ({reading.get('tiebreak_source')}): {card['name']} [{card['set_code']} {card['number']}]")
+        else:
+            self.log(f"Picture and strip: {card['name']} [{card['set_code']} {card['number']}] ({reading['path']}, "
+                     f"{'strip ' + reading['strip']['set'] + ' ' + reading['strip']['number'] if reading['strip']['number'] else 'no strip'})")
         if foil == 'unknown' and self._ai_foil_check(foil_image):
             return info, FOIL       # as for an OCR-confirmed card whose marker nothing read: the AI's foil check
         self.log(self._said_by_ocr(info), level="success")
