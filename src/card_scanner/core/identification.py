@@ -139,6 +139,13 @@ class Identification:
         value = settings.get('reading_accept_image_alone', Config.READING_ACCEPT_IMAGE_ALONE) if settings else Config.READING_ACCEPT_IMAGE_ALONE
         return value is True
 
+    @property
+    def premodern_tiebreak(self):
+        """Whether pre-modern same-card tie-breaking (set shield / bottom N/NNN) may run (reading.premodern_tiebreak; OFF by default until measured on real captures)"""
+        settings = getattr(self, 'settings', None)
+        value = settings.get('reading_premodern_tiebreak', Config.READING_PREMODERN_TIEBREAK) if settings else Config.READING_PREMODERN_TIEBREAK
+        return value is True
+
     def log(self, message, level="info"):
         """Send log message to both file logger and UI callback"""
         getattr(logger, 'info' if level == 'success' else level, logger.info)(message)
@@ -368,7 +375,8 @@ class Identification:
             reading_record.note(None, index_covers=None if missing is None else missing == 0, index_missing=missing)
             with reading_record.timed('picture'):
                 ocr_on = self.ocr_enabled
-                reading = self.evidence.live_read(image, foil_image, self.card_ocr if ocr_on else None, self.foil_marker, alone)
+                extra = {'allow_premodern_tiebreak': True} if self.premodern_tiebreak else {}
+                reading = self.evidence.live_read(image, foil_image, self.card_ocr if ocr_on else None, self.foil_marker, alone, **extra)
         except Exception as e:
             self.log(f"Reading by picture failed ({e}) - asking the vision AI", level="warning")
             reading_record.note(None, picture_error=str(e))

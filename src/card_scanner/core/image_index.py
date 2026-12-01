@@ -587,7 +587,7 @@ class BuildResult(tuple):
 
 @_one_build_at_a_time
 def build(printings, directory, image_dir=None, fetch=True, workers=8, limit=None, log=print, progress=None, cancel=None,
-          embedder=None, rebuild_sidecar=False):
+          embedder=None, rebuild_sidecar=False, frames=None):
     """
     Builds (or completes) the index of a folder from a list of (Scryfall id, picture address). One build at a time per folder
     (BuildRunning for a second); writing the result is one more, short lock (`write`: two writers must not clean up each other's files).
@@ -595,6 +595,8 @@ def build(printings, directory, image_dir=None, fetch=True, workers=8, limit=Non
     reused: the loader refuses it), so a run after new sets arrive only does the new printings.
     embedder: optional visual_embed.VisualEmbedder to populate the v2 int8 sidecar alongside hashes (from the same decoded RGB image).
     rebuild_sidecar: when True with an embedder, also process printings that already have a hash but lack a v2 embedding.
+    frames: optional {printing_id: frame} for pre-modern printings; when given, also extracts and publishes 32x24 shield patches
+    (core/set_symbol.py) from the same decoded RGB images with no extra downloads.
     image_dir: a folder of <id>.jpg pictures to take first (the experiment's cache has them all:
     no download); fetch: download what is missing from Scryfall - 8 requests at a time but never
     two started less than 0.1 s apart, one 429 / 403 is waited out, a refusal that goes on stops the
@@ -609,6 +611,13 @@ def build(printings, directory, image_dir=None, fetch=True, workers=8, limit=Non
     # Load any existing non-zero embeddings (including from an incomplete backfill checkpoint) so work resumes
     have_embeds = ({printing: row for printing, row in zip(existing.ids, existing.embeds) if row.any()}
                    if (existing and existing.embeds is not None) else {})
+    have_shields = {}
+    shields_added = False
+    if frames:
+        from card_scanner.core import set_symbol
+        existing_shields = set_symbol.ShieldIndex.load(directory)
+        if existing_shields is not None:
+            have_shields = {pid: existing_shields.patches[i].copy() for i, pid in enumerate(existing_shields.ids)}
     if embedder is not None and rebuild_sidecar:
         todo = [(printing, address) for printing, address in printings if printing not in have or printing not in have_embeds]
     else:
@@ -731,18 +740,24 @@ def build(printings, directory, image_dir=None, fetch=True, workers=8, limit=Non
         printing, address, existing_hash = item
         if stopped.is_set() or cancelled():
             stopped.set()                  # asked to stop: nothing more is fetched, and what is done is written below
-            return printing, None, None
+            return printing, None, None, None
         try:
             data = picture(printing, address)
         except Stopped:
-            return printing, None, None
+            return printing, None, None, None
         image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR) if data else None
         if image is None:
-            return printing, None, None
+            return printing, None, None, None
         rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
         fingerprint = existing_hash if existing_hash is not None else np.frombuffer(hash_card(rgb), np.uint8)
         embedding = embedder.embed_int8(rgb) if embedder is not None else None
-        return printing, fingerprint, embedding
+        shield = None
+        if frames and printing not in have_shields:
+            frame = frames.get(printing)
+            if frame:
+                from card_scanner.core import set_symbol
+                shield = set_symbol.extract_patch(rgb, frame)
+        return printing, fingerprint, embedding, shield
 
     def _ordered_embeds(ids, finished=False):
         if not ids or not have_embeds:
@@ -766,7 +781,7 @@ def build(printings, directory, image_dir=None, fetch=True, workers=8, limit=Non
             if stopped.is_set() or cancelled():
                 break
             chunk = [(printing, address, have.get(printing)) for printing, address in todo[start:start + chunk_size]]
-            for printing, fingerprint, embedding in pool.map(one, chunk):
+            for printing, fingerprint, embedding, shield in pool.map(one, chunk):
                 done += 1
                 if fingerprint is None:
                     if not cancelled():      # one left undone on request is not "without a picture"
@@ -776,6 +791,9 @@ def build(printings, directory, image_dir=None, fetch=True, workers=8, limit=Non
                     have[printing] = fingerprint
                     if embedding is not None:
                         have_embeds[printing] = embedding
+                    if shield is not None:
+                        have_shields[printing] = shield
+                        shields_added = True
                     if was_new or (embedder is not None and rebuild_sidecar):
                         new += 1
                 if progress is not None:
@@ -796,6 +814,10 @@ def build(printings, directory, image_dir=None, fetch=True, workers=8, limit=Non
     reason = 'cancelled' if cancelled() else 'refused' if stopped.is_set() else 'done'
     embeds, embeds_complete = _ordered_embeds(ids, finished=(reason == 'done'))
     write(directory, ids, hashes, embeds=embeds, embeds_complete=embeds_complete)
+    if shields_added and have_shields:
+        from card_scanner.core import set_symbol
+        shield_ids = sorted(have_shields)
+        set_symbol.write(directory, shield_ids, [have_shields[pid] for pid in shield_ids])
     if cancel is not None and cancel.is_set():
         log("Stopped on request. What was done is written; run it again and it resumes")
     elif stopped.is_set():
@@ -836,8 +858,10 @@ def main(argv=None):
             raise SystemExit("v2 embedding model (embed_net.onnx) not found or could not be loaded.")
         rebuild_sidecar = True
     try:
-        result = build(CardDatabase().printing_images(), arguments.folder, arguments.images, not arguments.no_fetch,
-                       limit=arguments.limit, embedder=embedder, rebuild_sidecar=rebuild_sidecar)
+        db = CardDatabase()
+        result = build(db.printing_images(), arguments.folder, arguments.images, not arguments.no_fetch,
+                       limit=arguments.limit, embedder=embedder, rebuild_sidecar=rebuild_sidecar,
+                       frames=db.printing_frames())
     except BuildRunning as e:
         raise SystemExit(f"{e}. Wait for it to finish (or stop it), then run this again.")
     if result.reason == 'refused':

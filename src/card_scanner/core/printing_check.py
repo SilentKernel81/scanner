@@ -53,9 +53,9 @@ from card_scanner.core.database import names_match as database_names_match, sear
 # The decision itself is a pure function of plain data (core/reading/decide.py, docs/plans/READING_REFACTOR_PLAN.md); this module GATHERS the evidence
 # for it. AGREE_BELOW and IMAGE_LEAD are defined there and kept here under the names this module always exported.
 from card_scanner.core.reading import capture as reading_capture, record as reading_record
-from card_scanner.core.reading.decide import (AGREE_BELOW, IMAGE_LEAD, TIE_MIN_SIMILARITY, TIE_WINDOW, accept_printing,
-                                              confirm_by_ocr, decide_finish, decide_premodern_tie, decide_printing,
-                                              plain_number, premodern_tie_pool)
+from card_scanner.core.reading.decide import (AGREE_BELOW, IMAGE_LEAD, TIE_MIN_SIMILARITY, TIE_WINDOW, _premodern_printed_number,
+                                              accept_printing, confirm_by_ocr, decide_finish, decide_premodern_tie,
+                                              decide_printing, plain_number, premodern_tie_pool)
 
 logger = logging.getLogger('ai')
 
@@ -873,7 +873,7 @@ class PrintingCheck:
             shield_pool = work_pool
             if bottom_number and len(work_pool) >= 2:
                 norm = plain_number(bottom_number).lower()
-                num_matched = [c for c in work_pool if c.get('number') and plain_number(c['number']).lower() == norm]
+                num_matched = [c for c in work_pool if c.get('number') and _premodern_printed_number(c['number']) == norm]
                 if 1 < len(num_matched) < len(work_pool):
                     shield_pool = num_matched
 
@@ -909,7 +909,7 @@ class PrintingCheck:
 
     # ------------------------------------------------------------------ the live reading (reading.mode: evidence)
 
-    def live_read(self, image, card_image, ocr, foil_net=None, accept_image_alone=False):
+    def live_read(self, image, card_image, ocr, foil_net=None, accept_image_alone=False, allow_premodern_tiebreak=False):
         """
         The reading of a capture by its picture and its strip - the live counterpart of lookup, used by Identification only in reading.mode
         'evidence' (docs/plans/READING_REFACTOR_PLAN.md, phase 3), as the FIRST step of a capture's reading (before the full-card OCR and the vision AI).
@@ -1018,15 +1018,32 @@ class PrintingCheck:
                                         similarity=None if decision['similarity'] is None else round(decision['similarity'], 4))
                 else:
                     reading_record.note('decision', v2_tried=True)
-        if not (verdict['accepted'] or verdict['needs_ocr']) and decision['path'] == 'review' and accept_image_alone:
+        if not (verdict['accepted'] or verdict['needs_ocr']) and decision['path'] == 'review' and allow_premodern_tiebreak:
             if search.get('known_upright') or orientation_established(search):
                 tie_result = self._try_premodern_tiebreak(as_read(read_turned), search, ocr)
                 if tie_result is not None:
                     tie_decision, tie_card = tie_result
-                    strip_names = self._strip_names(search['index'], strip, tie_decision['printing_id'])
-                    if strip_names not in ('unindexed', 'unknown', 'lookup_failed'):
-                        decision, card = tie_decision, tie_card
-                        verdict = {'accepted': ocr is None, 'refused': None, 'needs_ocr': ocr is not None}
+                    tie_facts = {
+                        'accept_image_alone': bool(accept_image_alone),
+                        'index_covers': True,
+                        'in_data': bool(tie_card),
+                        'ocr_on': ocr is not None,
+                        'strip_names': self._strip_names(search['index'], strip, tie_decision['printing_id']) if accept_image_alone and tie_card else None,
+                    }
+                    tie_verdict = accept_printing(
+                        tie_decision, tie_facts,
+                        {'image_min_similarity': IMAGE_MIN_SIMILARITY, 'strong_min_similarity': STRONG_MIN_SIMILARITY},
+                    )
+                    if tie_verdict['accepted'] or tie_verdict['needs_ocr']:
+                        decision, card, verdict = tie_decision, tie_card, tie_verdict
+                        tie_lead = None if decision['lead'] is None else round(float(decision['lead']), 4)
+                        reading_record.note(
+                            'decision', path=decision['path'], printing_id=decision['printing_id'],
+                            lead=tie_lead, similarity=round(float(decision['similarity']), 4),
+                            tiebreak_source=decision['source'],
+                        )
+                    elif tie_verdict['refused']:
+                        verdict = tie_verdict
         if verdict['refused']:
             reading_record.refuse(verdict['refused'])
         if not (verdict['accepted'] or verdict['needs_ocr']):

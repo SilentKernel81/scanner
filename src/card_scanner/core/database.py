@@ -951,6 +951,11 @@ class CardDatabase:
         with self._lock:
             return [(row['id'], row['image_uri']) for row in self.conn.execute('SELECT id, image_uri FROM cards ORDER BY id')]
 
+    def printing_frames(self):
+        """{Scryfall id: frame} for pre-modern printings (1993 / 1997 / 2003), used by image_index.build to populate the shield sidecar."""
+        with self._lock:
+            return {row['id']: row['frame'] for row in self.conn.execute("SELECT id, frame FROM cards WHERE frame IN ('1993', '1997', '2003')")}
+
     def renamed_printings(self):
         """
         {card_id: name} of the printings the import names otherwise than Scryfall does - the reversible ones

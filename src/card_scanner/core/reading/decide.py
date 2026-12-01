@@ -65,14 +65,16 @@ LINE_NAMES = (None, 'chosen', 'same_card', 'other_card', 'unknown', 'lookup_fail
 
 # Pre-modern tie-breaking (1993 / 1997 / 2003 frames, which have no bottom-left 3-letter set code):
 # its own pure function (decide_premodern_tie) and its own log field, never changing rule A2 (decide_printing).
-# Measured (scripts/experiments/image_match/benchmark_premodern_tiebreak.py, 2026-12-01) on 500 degraded pre-modern
-# same-art ties (178/178 right, 0 wrong at 32x24) and 300 real camera ties with no strip (202/203 right, 99.5%).
+# Measured on the shipped code (scripts/experiments/image_match/benchmark_premodern_tiebreak.py, 2026-12-01,
+# 32x24 ShieldIndex + PrintingCheck.live_read): 90/90 right (0 wrong) on 500 degraded pre-modern reprints with
+# OCR off, and 37/37 right (0 wrong: 25 shield, 12 collector_number) on 150 degraded 1998-2014 reprints with
+# real light-ocr. NOT measured on real physical captures of 1993 / 1997 / 2003 cards.
 PREMODERN_FRAMES = ('1993', '1997', '2003')
-TIE_MIN_SIMILARITY = 0.45             # whole-card best match floor before tie-breaking may run
-TIE_WINDOW = 0.06                     # candidates within this similarity below best form the tied pool
-SHIELD_MIN_SCORE = 0.50               # winner's gray+edge NCC score floor
-SHIELD_MIN_LEAD = 0.12                # winner's margin over second-best shield score
-SHIELD_SAME_SYMBOL_MAX = 0.72         # reference-to-reference similarity at or above this -> same shield -> abstain
+TIE_MIN_SIMILARITY = IMAGE_MIN_SIMILARITY  # 0.50: same floor as picture-alone (enforced on both best and chosen candidate)
+TIE_WINDOW = 0.06                          # candidates within this similarity below best form the tied pool
+SHIELD_MIN_SCORE = 0.50                    # winner's gray+edge NCC score floor
+SHIELD_MIN_LEAD = 0.12                     # winner's margin over second-best shield score
+SHIELD_SAME_SYMBOL_MAX = 0.72              # reference-to-reference inner similarity at or above this -> same shield -> abstain
 PREMODERN_TIE_THRESHOLDS = {
     'min_similarity': TIE_MIN_SIMILARITY,
     'tie_window': TIE_WINDOW,
@@ -86,6 +88,22 @@ PREMODERN_TIE_THRESHOLDS = {
 def plain_number(number):
     """A collector number as the strip's parse writes it: no leading zeros ('0172' -> '172'); '0' stays '0' for a card numbered 0"""
     return str(number or '').strip().lstrip('0') or '0'
+
+
+def _premodern_printed_number(number):
+    """
+    The collector number as printed on a pre-modern card's bottom 'N/NNN' line: strips a Scryfall
+    reprint prefix ('SOK-27' -> '27' for The List) and trailing symbol markers ('38★' -> '38' for
+    9ED/10E foil printings), so a bottom-line read of '27' matches BOTH '27' and 'SOK-27' (and
+    abstains instead of silently picking the non-List / non-star printing).
+    """
+    raw = str(number or '').strip()
+    if '-' in raw:
+        raw = raw.rsplit('-', 1)[1].strip()
+    # Strip trailing non-alphanumeric symbol markers (e.g. '★', '†')
+    while raw and not raw[-1].isalnum():
+        raw = raw[:-1]
+    return plain_number(raw).lower() if raw else ''
 
 
 def decide_printing(picture, strip, thresholds: Optional[dict] = None):
@@ -165,9 +183,9 @@ def accept_printing(decision, facts, thresholds: Optional[dict] = None):
     """
     thresholds = thresholds or ACCEPT_THRESHOLDS
     path = (decision or {}).get('path')
-    if path not in ('strong', 'image'):
+    if path not in ('strong', 'image', 'tiebreak'):
         return {'accepted': False, 'refused': None, 'needs_ocr': False}
-    alone = path == 'image'
+    alone = path in ('image', 'tiebreak')
     refuse = lambda guard: {'accepted': False, 'refused': guard, 'needs_ocr': False}
     if alone and not facts.get('accept_image_alone'):
         return refuse(IMAGE_ALONE_OFF)
@@ -275,7 +293,7 @@ def decide_premodern_tie(picture, tiebreak, thresholds: Optional[dict] = None):
     tb = tiebreak or {}
     bottom_number = (tb.get('bottom_number') or '').strip()
 
-    # 1. Border color narrowing
+    # 1. Border color narrowing ONLY (never auto-adds on border alone: glare on a black border is unmeasured)
     border = (tb.get('border') or 'unknown').lower()
     if border in ('white', 'black', 'gold') and all(c.get('border_color') for c in pool):
         matching = [c for c in pool if (c.get('border_color') or '').lower() == border]
@@ -285,10 +303,14 @@ def decide_premodern_tie(picture, tiebreak, thresholds: Optional[dict] = None):
             pool = matching
             if len(pool) == 1:
                 chosen = pool[0]
-                if bottom_number and chosen.get('number') and plain_number(chosen['number']).lower() != plain_number(bottom_number).lower():
+                if not bottom_number:
+                    return abstain('border_only', initial_size)
+                if not chosen.get('number') or _premodern_printed_number(chosen['number']) != plain_number(bottom_number).lower():
                     return abstain('border_number_conflict', initial_size)
+                if chosen['similarity'] < th['min_similarity']:
+                    return abstain('below_similarity_floor', initial_size)
                 return {'path': 'tiebreak', 'printing_id': chosen['id'], 'similarity': chosen['similarity'],
-                        'lead': lead, 'source': 'border', 'reason': None, 'pool_size': initial_size,
+                        'lead': lead, 'source': 'collector_number', 'reason': None, 'pool_size': initial_size,
                         'shield_score': None, 'shield_lead': None}
 
     # 2. Pre-modern bottom collector number ('N/NNN') narrowing
@@ -296,11 +318,13 @@ def decide_premodern_tie(picture, tiebreak, thresholds: Optional[dict] = None):
     pair_max = tb.get('shield_pair_max')
     if bottom_number:
         norm = plain_number(bottom_number).lower()
-        matching = [c for c in pool if c.get('number') and plain_number(c['number']).lower() == norm]
+        matching = [c for c in pool if c.get('number') and _premodern_printed_number(c['number']) == norm]
         if not matching:
             return abstain('number_mismatch', initial_size)
         if len(matching) == 1:
             chosen = matching[0]
+            if chosen['similarity'] < th['min_similarity']:
+                return abstain('below_similarity_floor', initial_size)
             # Cross-check against shields when all pool members have distinct reference shields
             if (not tb.get('no_symbol_in_pool') and pair_max is not None and pair_max < th['shield_same_symbol_max']
                     and all(c['id'] in shields for c in pool)):
@@ -329,6 +353,8 @@ def decide_premodern_tie(picture, tiebreak, thresholds: Optional[dict] = None):
         return abstain('low_shield_score', initial_size, win_score, win_lead)
     if win_lead < th['shield_min_lead']:
         return abstain('low_shield_lead', initial_size, win_score, win_lead)
+    if winner['similarity'] < th['min_similarity']:
+        return abstain('below_similarity_floor', initial_size, win_score, win_lead)
     return {'path': 'tiebreak', 'printing_id': winner['id'], 'similarity': winner['similarity'],
             'lead': lead, 'source': 'shield', 'reason': None, 'pool_size': initial_size,
             'shield_score': win_score, 'shield_lead': win_lead}

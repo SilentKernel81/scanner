@@ -84,7 +84,7 @@ class TheEvent(unittest.TestCase):
     def test_evidence_is_remembered_and_the_next_card_takes_it(self):
         got = self.emit({'mode': 'evidence'})
         self.assertEqual(self.settings.saved, {'reading_mode': 'evidence'})
-        self.assertEqual(got['reading_mode_changed'], {'mode': 'evidence', 'accept_image_alone': True, 'extend_index': True,
+        self.assertEqual(got['reading_mode_changed'], {'mode': 'evidence', 'accept_image_alone': True, 'premodern_tiebreak': False, 'extend_index': True,
                                                 'index_build': {'running': False, 'done': 0, 'total': 0}, 'index_printings': 112765, 'index_missing': None, 'ocr_enabled': True})
         self.assertEqual(self.ident.reading_mode, 'evidence')                       # no restart: Identification reads the setting
         self.assertTrue(self.ident.accept_image_alone)                              # the default (the picture comes first)
@@ -109,7 +109,7 @@ class TheEvent(unittest.TestCase):
         self.assertTrue(settings_events.reading_status()['extend_index'])
 
     def test_what_it_does_not_know_is_refused_and_nothing_is_saved(self):
-        for payload in ({'mode': 'both'}, {'mode': 3}, {'accept_image_alone': 'yes'}, {'accept_image_alone': 1}, {'extend_index': 'yes'}, {'extend_index': 0}):
+        for payload in ({'mode': 'both'}, {'mode': 3}, {'accept_image_alone': 'yes'}, {'accept_image_alone': 1}, {'extend_index': 'yes'}, {'extend_index': 0}, {'premodern_tiebreak': 'yes'}):
             got = self.emit(payload)
             self.assertIn('error', got, payload)
             self.assertNotIn('reading_mode_changed', got)
@@ -130,7 +130,15 @@ class TheEvent(unittest.TestCase):
 
     def test_the_page_gets_the_status_with_the_other_scan_settings(self):
         data = app.test_client().get('/api/scan_settings', base_url='http://localhost').get_json()
-        self.assertEqual(set(data['reading']), {'mode', 'accept_image_alone', 'extend_index', 'index_build', 'index_printings', 'index_missing', 'ocr_enabled'})
+        self.assertEqual(set(data['reading']), {'mode', 'accept_image_alone', 'premodern_tiebreak', 'extend_index', 'index_build', 'index_printings', 'index_missing', 'ocr_enabled'})
+
+    def test_premodern_tiebreak_is_off_by_default_and_switchable(self):
+        self.assertFalse(settings_events.reading_status()['premodern_tiebreak'])
+        self.assertFalse(self.ident.premodern_tiebreak)
+        got = self.emit({'premodern_tiebreak': True})
+        self.assertEqual(self.settings.saved, {'reading_premodern_tiebreak': True})
+        self.assertTrue(got['reading_mode_changed']['premodern_tiebreak'])
+        self.assertTrue(self.ident.premodern_tiebreak)
 
     # ----- the vision AI's switch (toggle_ai): like the OCR's, open, remembered, and what Identification reads on the next card
     def toggle_ai(self, enabled):
