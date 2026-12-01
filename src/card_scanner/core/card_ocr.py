@@ -79,6 +79,35 @@ def _fix_number_digits(digits):
     return digits.translate(DIGIT_LOOKALIKES)
 
 
+def _parse_bottom_lines(lines):
+    """Collector number, set code (raw case), foil marker ('foil' / 'non-foil' / 'unknown') and token flag from top-sorted bottom lines."""
+    number = set_code = ''
+    foil = 'unknown'
+    token = False
+    for line in lines:
+        text = line['text'].strip()
+        if not number:
+            match = MAGIC_NUMBER.match(text)
+            digits = match and (match.group(1) or match.group(2))
+            if digits and sum(c.isdigit() for c in digits) >= 2:
+                number = _fix_number_digits(digits)
+                token = prints_token_letter(match)
+                continue
+            match = MAGIC_NUMBER_OF_TOTAL.match(text)
+            if match:
+                number = match.group(1)
+                continue
+        if not set_code:
+            match = MAGIC_SET.match(text)
+            if match:
+                set_code = match.group(1)
+                marker = match.group(2) or ''
+                # Only a marker that was read counts: a missed one says nothing (measured:
+                # no symbol was read on 52 foils and 3 regular cards)
+                foil = 'foil' if marker and marker in STARS else 'non-foil' if marker and marker in DOTS else 'unknown'
+    return number, set_code, foil, token
+
+
 def parse_magic(lines, width, height):
     """
     Name, collector number, set code and foil marker of a Magic card from its OCR lines
@@ -123,30 +152,8 @@ def parse_magic(lines, width, height):
 
     # Collector line and set line: bottom-left, in that order. 0.84: the outline of a card on
     # a pile may take in the edge of the card underneath, which moves both lines up
-    number = set_code = ''
-    foil = 'unknown'
-    token = False
-    for line in sorted((l for l in lines if top(l) > 0.84 and left(l) < 0.6), key=top):
-        text = line['text'].strip()
-        if not number:
-            match = MAGIC_NUMBER.match(text)
-            digits = match and (match.group(1) or match.group(2))
-            if digits and sum(c.isdigit() for c in digits) >= 2:
-                number = _fix_number_digits(digits)
-                token = prints_token_letter(match)
-                continue
-            match = MAGIC_NUMBER_OF_TOTAL.match(text)
-            if match:
-                number = match.group(1)
-                continue
-        if not set_code:
-            match = MAGIC_SET.match(text)
-            if match:
-                set_code = match.group(1)
-                marker = match.group(2) or ''
-                # Only a marker that was read counts: a missed one says nothing (measured:
-                # no symbol was read on 52 foils and 3 regular cards)
-                foil = 'foil' if marker and marker in STARS else 'non-foil' if marker and marker in DOTS else 'unknown'
+    bottom = sorted((l for l in lines if top(l) > 0.84 and left(l) < 0.6), key=top)
+    number, set_code, foil, token = _parse_bottom_lines(bottom)
     if token and set_code:
         set_code = token_set_code(set_code)       # "T 0001" over "FRA": the token set 'TFRA', not the card FRA #1
     return {'name': name, 'collector_number': number, 'set_code': set_code, 'foil': foil}
@@ -159,25 +166,7 @@ def parse_strip(lines):
     The number has its leading zeros taken off ('0172' -> '172') and the set code is lower case, as the card database writes them.
     The same reading parse_magic does of those two lines, for the printing check's picture lookup (printing_check.py).
     """
-    number = set_code = ''
-    token = False
-    for line in sorted(lines, key=lambda l: l['box'][0][1]):
-        text = line['text'].strip()
-        if not number:
-            match = MAGIC_NUMBER.match(text)
-            digits = match and (match.group(1) or match.group(2))
-            if digits and sum(c.isdigit() for c in digits) >= 2:
-                number = _fix_number_digits(digits)
-                token = prints_token_letter(match)
-                continue
-            match = MAGIC_NUMBER_OF_TOTAL.match(text)
-            if match:
-                number = match.group(1)
-                continue
-        if not set_code:
-            match = MAGIC_SET.match(text)
-            if match:
-                set_code = match.group(1)
+    number, set_code, _, token = _parse_bottom_lines(sorted(lines, key=lambda l: l['box'][0][1]))
     set_code = set_code.lower()
     if token and set_code:
         set_code = token_set_code(set_code)       # a token's strip says "T 0001" over "FRA": the picture's candidate is the printing 'tfra' 1

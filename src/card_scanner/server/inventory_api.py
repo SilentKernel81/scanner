@@ -7,7 +7,7 @@ import sqlite3
 import tempfile
 from pathlib import Path
 from datetime import datetime
-from flask import Response, jsonify, request, send_file
+from flask import Response, jsonify, request
 import io
 
 from card_scanner.config import Config

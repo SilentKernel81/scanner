@@ -74,13 +74,13 @@ class TheGeometry(unittest.TestCase):
 
     def test_the_set_line_is_the_one_after_the_collector_number(self):
         lines = [self.line('U 0172', 5), self.line('HOB ★ EN', 40)]
-        self.assertEqual(foil_marker.set_line_box(lines), lines[1]['box'])
+        self.assertEqual(foil_marker.set_line(lines), lines[1])
         # given in any order: they are read from the top down
-        self.assertEqual(foil_marker.set_line_box(lines[::-1]), lines[1]['box'])
+        self.assertEqual(foil_marker.set_line(lines[::-1]), lines[1])
 
     def test_no_set_line_means_none(self):
-        self.assertIsNone(foil_marker.set_line_box([self.line('U 0172', 5), self.line('Illus. Somebody', 40)]))
-        self.assertIsNone(foil_marker.set_line_box([]))
+        self.assertIsNone(foil_marker.set_line([self.line('U 0172', 5), self.line('Illus. Somebody', 40)]))
+        self.assertIsNone(foil_marker.set_line([]))
 
     def test_the_crop_is_32_by_128_grey_and_stays_inside_the_picture(self):
         strip = np.random.default_rng(0).integers(0, 255, (140, 600, 3), dtype=np.uint8)

@@ -722,16 +722,6 @@ class PrintingCheck:
             result['kind'] = self._kind(printing_id, index.ids[int(top[0])])
         return result
 
-    def _strip(self, rgb):
-        """(number, set_code) the strip reader gives, or ('', '') without one or when it fails: the lookup then goes by the picture alone"""
-        if self.strip_reader is None:
-            return '', ''
-        try:
-            return self.strip_reader(rgb)
-        except Exception as e:
-            logger.debug(f"Printing check: the strip could not be read: {e}")
-            return '', ''
-
     def _strip_evidence(self, rgb, search):
         """
         The strip's evidence in full - {'number', 'set', 'symbol', 'net'} - from ONE read, of the card the right way up (a card the search found upside down is turned

@@ -70,6 +70,28 @@ class ReviewQueue:
             prune_applied(self.conn)
             self.conn.commit()
 
+    def _copy_image(self, image_path, transfer, action='keep'):
+        """Copy a capture image into REVIEW_DIR, flushing the file and newly created parent folders on transfer."""
+        if not image_path:
+            return None
+        try:
+            # The folders this makes (the first review item of a machine): their names in their
+            # parents must reach the disk too, or a power cut can lose the whole folder
+            missing = [folder for folder in (REVIEW_DIR, *REVIEW_DIR.parents) if not folder.exists()]
+            REVIEW_DIR.mkdir(parents=True, exist_ok=True)
+            file = f"{uuid.uuid4().hex}.jpg"
+            shutil.copyfile(image_path, REVIEW_DIR / file)
+            if transfer:
+                # The original goes once the item is committed: its copy must be on the disk
+                # by then, not in the system's cache (a power cut would lose both)
+                self._flush(REVIEW_DIR / file)
+                for folder in missing:
+                    self._flush_folder(folder.parent)
+            return file
+        except OSError as e:
+            logger.warning(f"Could not {action} the capture for review: {e}")
+            return None
+
     def add(self, game, image_path, name='', number='', set_code='', foil='unknown', card=None, station=None,
             capture_key=None, transfer=None, reason=None):
         """Queue a capture; returns the item id. capture_key: the capture's uid (pending.py) -
@@ -83,24 +105,7 @@ class ReviewQueue:
                 if self.conn.execute('SELECT 1 FROM applied_captures WHERE key = ?', (capture_key,)).fetchone():
                     logger.warning(f"Capture {capture_key} was queued for review before (a restart read it again): not queued twice")
                     return None
-        file = None
-        if image_path:
-            try:
-                # The folders this makes (the first review item of a machine): their names in their
-                # parents must reach the disk too, or a power cut can lose the whole folder
-                missing = [folder for folder in (REVIEW_DIR, *REVIEW_DIR.parents) if not folder.exists()]
-                REVIEW_DIR.mkdir(parents=True, exist_ok=True)
-                file = f"{uuid.uuid4().hex}.jpg"
-                shutil.copyfile(image_path, REVIEW_DIR / file)
-                if transfer:
-                    # The original goes once the item is committed: its copy must be on the disk
-                    # by then, not in the system's cache (a power cut would lose both)
-                    self._flush(REVIEW_DIR / file)
-                    for folder in missing:
-                        self._flush_folder(folder.parent)
-            except OSError as e:
-                logger.warning(f"Could not keep the capture for review: {e}")
-                file = None
+        file = self._copy_image(image_path, transfer, 'keep')
         committed = False
         try:
             with self._lock:
@@ -284,20 +289,7 @@ class ReviewQueue:
         timestamp and capture_key (so a phone keeps tracking the capture). Bypasses applied_captures
         because this restores an existing item rather than queueing a repeat upload.
         """
-        file = None
-        if image_path:
-            try:
-                missing = [folder for folder in (REVIEW_DIR, *REVIEW_DIR.parents) if not folder.exists()]
-                REVIEW_DIR.mkdir(parents=True, exist_ok=True)
-                file = f"{uuid.uuid4().hex}.jpg"
-                shutil.copyfile(image_path, REVIEW_DIR / file)
-                if transfer:
-                    self._flush(REVIEW_DIR / file)
-                    for folder in missing:
-                        self._flush_folder(folder.parent)
-            except OSError as e:
-                logger.warning(f"Could not restore the capture for review: {e}")
-                file = None
+        file = self._copy_image(image_path, transfer, 'restore')
         committed = False
         try:
             with self._lock:

@@ -22,21 +22,14 @@
 #       abstained via same_symbol; ~7 px bottom N/NNN text was unread by light-ocr at ~1000 px.
 # NOT measured: large real-camera pre-modern set (especially 1993 / 1997 frames).
 
-import contextlib
 import hashlib
 import json
 import logging
-import os
 import re
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-
-try:
-    import fcntl
-except ImportError:
-    fcntl = None
 
 import cv2
 import numpy as np
@@ -157,16 +150,6 @@ def _match_ge(win_ge, tpl_ge):
     comb = GRAY_WEIGHT * res_g + EDGE_WEIGHT * res_e
     score = float(comb.max())
     return score if np.isfinite(score) else 0.0
-
-
-def match_shield(query_rgb, frame, template_patch):
-    """Combined gray+edge NCC score (-1..1) of `template_patch` inside `query_rgb`'s shield search window."""
-    if frame not in SHIELD_BOX or query_rgb is None or template_patch is None:
-        return 0.0
-    win_ge = _search_window(query_rgb, frame)
-    if win_ge is None:
-        return 0.0
-    return _match_ge(win_ge, _gray_and_edge(template_patch))
 
 
 def template_pair_similarity(patch_a, patch_b, pad=2):
@@ -339,39 +322,12 @@ class ShieldIndex:
         return cls(ids, patches, manifest.get('built'))
 
 
-@contextlib.contextmanager
-def _lock(directory, name):
-    directory = Path(directory)
-    directory.mkdir(parents=True, exist_ok=True)
-    if fcntl is None:
-        yield
-        return
-    with open(directory / name, 'a+b') as fh:
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-
-
-def _write_atomic(path, data):
-    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
-    try:
-        with open(tmp, 'wb') as out:
-            out.write(data)
-            out.flush()
-            os.fsync(out.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
-
-
 def write(directory, ids, patches, built=None):
     """
     Publish a new generation of the shield index atomically (ids + patches written first, then
     shields_manifest.json renamed once). Keeps the previous generation until the next write.
     """
+    from card_scanner.core import image_index
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     if len(ids) != len(patches):
@@ -400,16 +356,16 @@ def write(directory, ids, patches, built=None):
         'ids_sha256': hashlib.sha256(ids_bytes).hexdigest(),
         'patches_sha256': hashlib.sha256(patches_bytes).hexdigest(),
     }
-    with _lock(directory, '.shields_publishing'):
+    with image_index._flock(directory / '.shields_publishing'):
         prev_keep = set()
         try:
             prev = json.loads((directory / MANIFEST).read_text())
             prev_keep.update((prev.get('ids'), prev.get('patches')))
         except (OSError, ValueError, TypeError):
             pass
-        _write_atomic(directory / ids_name, ids_bytes)
-        _write_atomic(directory / patches_name, patches_bytes)
-        _write_atomic(directory / MANIFEST, json.dumps(manifest, indent=1).encode('utf-8'))
+        image_index._put(directory / ids_name, ids_bytes)
+        image_index._put(directory / patches_name, patches_bytes)
+        image_index._put(directory / MANIFEST, json.dumps(manifest, indent=1).encode('utf-8'))
         keep = {ids_name, patches_name} | prev_keep
         for pattern in ('shields_ids-*.txt', 'shields-*.bin'):
             for existing in directory.glob(pattern):

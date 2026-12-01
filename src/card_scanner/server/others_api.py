@@ -13,7 +13,7 @@ from flask import Response, jsonify, request
 
 from card_scanner import games
 from card_scanner.core.inventory import now, read_collection_csv
-from card_scanner.core.others import CARD_COLUMNS, OthersError, card_key
+from card_scanner.core.others import OthersError, card_key
 
 from card_scanner.server.state import app, others, trade_store
 from card_scanner.server.card_data import adopt_card_names

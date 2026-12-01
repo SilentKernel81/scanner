@@ -34,7 +34,7 @@ from card_scanner.core.trades import Trades
 from card_scanner.core.others import Others
 
 from card_scanner.server.state import (
-    ARENA_INVENTORY_FILE, SCAN_INVENTORY_FILE, app, database, identification, maintenance_barrier, printing_check, services, socketio,
+    ARENA_INVENTORY_FILE, SCAN_INVENTORY_FILE, app, identification, printing_check, services, socketio,
 )
 from card_scanner.server.logs import enable_request_log, logger
 from card_scanner.server.desks import Desk, log_to_client, make_remote_scanner, scanner
