@@ -68,7 +68,8 @@ LINE_NAMES = (None, 'chosen', 'same_card', 'other_card', 'unknown', 'lookup_fail
 # Measured on the shipped code (scripts/experiments/image_match/benchmark_premodern_tiebreak.py, 2026-12-01,
 # 32x24 ShieldIndex + PrintingCheck.live_read): 90/90 right (0 wrong) on 500 degraded pre-modern reprints with
 # OCR off, and 37/37 right (0 wrong: 25 shield, 12 collector_number) on 150 degraded 1998-2014 reprints with
-# real light-ocr. NOT measured on real physical captures of 1993 / 1997 / 2003 cards.
+# real light-ocr; 2/2 distinct-shield tiebreaks right (0 wrong) across 98 real webcam captures (M10-M14 ties
+# safely abstained). NOT measured on a large real-camera pre-modern set (especially 1993 / 1997 frames).
 PREMODERN_FRAMES = ('1993', '1997', '2003')
 TIE_MIN_SIMILARITY = IMAGE_MIN_SIMILARITY  # 0.50: same floor as picture-alone (enforced on both best and chosen candidate)
 TIE_WINDOW = 0.06                          # candidates within this similarity below best form the tied pool
