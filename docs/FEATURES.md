@@ -45,8 +45,13 @@ game sits behind one interface (`games/`), so another could be added.
   name, token, camera dropdown (it follows cameras plugged in while the page is open), crop,
   a test picture, and status. A camera set in the station's environment is shown as fixed.
 - **A missing camera is not an error:** the station starts, connects, and waits for it.
-- **Runs as** a Docker container (plain, or with the Raspberry Pi camera libraries), from a
-  Python environment, or beside the server as one program on a single machine.
+- **Runs as** a Docker container (plain, or with the Raspberry Pi camera libraries), a
+  standalone Linux **AppImage with a system tray icon** (since 2026-12-01:
+  `scripts/build-station-appimage.sh` → `dist/Card_Scanner_Station-<arch>.AppImage`, ~105 MB,
+  with *Open Setup Page*, dynamic *Open Server*, *Restart*, and *Quit* via pure-Python D-Bus
+  SNI, first-run auto-open of the setup page, single-instance lock, and `--quit`; tested on
+  x86-64 Omarchy/Hyprland over session D-Bus, other desktops and `aarch64` builds not tried),
+  from a Python environment, or beside the server as one program on a single machine.
 
 *A station's setup page: the server it reports to, its name, and the cameras it found.*
 

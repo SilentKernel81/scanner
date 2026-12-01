@@ -5,7 +5,7 @@ The scanner has three parts. Install the server once, then as many cameras as yo
 | Part | Where | How |
 |---|---|---|
 | [Server](#1-the-server) | One Linux machine (it can be the one running Ollama) | Docker |
-| [Camera station](#2-a-camera-station) | Each machine with a USB webcam: a PC, a laptop, a Raspberry Pi | Docker, or Python |
+| [Camera station](#2-a-camera-station) | Each machine with a USB webcam: a PC, a laptop, a Raspberry Pi | Docker, AppImage, or Python |
 | [Phone](#3-a-phone-as-a-station) | An Android phone | The app |
 
 There is also a way to run [everything on one machine](#everything-on-one-machine-without-docker)
@@ -181,6 +181,30 @@ venv/bin/python station.py --server http://<server>:5000
 
 Options `--id`, `--name`, `--token`, or the environment variables above. Your user needs
 access to the camera (`sudo usermod -aG video $USER`, then log out and in).
+
+### As a standalone Linux AppImage (with system tray icon)
+
+For a Linux PC or laptop that only needs the camera station (no server, no Docker, no Python
+install), build a self-contained AppImage (~105 MB):
+
+```bash
+./scripts/build-station-appimage.sh
+./dist/Card_Scanner_Station-x86_64.AppImage
+```
+
+- **System tray icon** (StatusNotifierItem + DBusMenu over the session D-Bus — zero GTK/Qt
+  dependencies): left-click opens the setup page (`http://localhost:8080`); right-click offers
+  **Open Setup Page**, **Open Server** (appears once a server is configured), **Restart**
+  (releases the camera cleanly and restarts), and **Quit**.
+- **First run**: opens the setup page automatically in your browser when no server is configured
+  yet; once configured, subsequent launches start quietly in the tray. Launching a second copy
+  opens the setup page of the running station instead of starting a duplicate.
+- **Data location**: stored in `~/.mtg-scanner-station` (separate from a local server's
+  `~/.mtg-scanner`), or wherever `MTG_SCANNER_HOME` points.
+- **Extra flags**: `--no-tray`, `--no-browser`, `--quit` (stops a running station cleanly), plus
+  every `station.py` flag (`--server`, `--id`, `--name`, `--token`, `--setup-port`).
+- Tested on x86-64 Linux (Omarchy / Hyprland) over session D-Bus; other desktops and `aarch64`
+  AppImage builds were not tried.
 
 ### On a Raspberry Pi
 
