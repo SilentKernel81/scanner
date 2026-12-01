@@ -2149,10 +2149,6 @@ window.addEventListener('click', function(event) {
 // Page setup
 // ============================================================================
 
-function onToggle(id, handler) {
-    $(id).addEventListener('change', event => handler(event.target.checked));
-}
-
 function setupSearchFields() {
     const fields = ['card-name', 'set-code', 'collector-number'];
     fields.forEach(id => {

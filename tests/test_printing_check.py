@@ -725,7 +725,8 @@ class TheStripReader(unittest.TestCase):
         # PrintingCheck turns the failure into "the strip was not read": the lookup goes on by the picture alone
         check = printing_check.PrintingCheck(FakeDatabase(), Path(tempfile.gettempdir()) / 'no-index', Path('/nonexistent/x.jsonl'),
                                              strip_reader=strip_reader)
-        self.assertEqual(check._strip(self.CARD), ('', ''))
+        self.assertEqual(check._strip_evidence(self.CARD, {'rotated': False}),
+                         {'number': '', 'set': '', 'symbol': 'unknown', 'net': None})
         self.assertIsNone(live.process)
         self.assertIsNone(live._failed_at)
 

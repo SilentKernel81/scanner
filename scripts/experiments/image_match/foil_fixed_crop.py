@@ -40,9 +40,10 @@ Y0, Y1, X0, X1 = foil_marker.STRIP
 
 def card_box(rgb, lines):
     """The set line's box as fractions of the CARD: (y from, y to, x from, x to), or None. (The strip is enlarged for small cards: its pixels are divided by that scale.)"""
-    box = foil_marker.set_line_box(lines)
-    if box is None:
+    line = foil_marker.set_line(lines)
+    if line is None:
         return None
+    box = line['box']
     height, width = rgb.shape[:2]
     scale = max(1.0, foil_marker.STRIP_CARD_HEIGHT / height)
     xs, ys = [p[0] / scale for p in box], [p[1] / scale for p in box]

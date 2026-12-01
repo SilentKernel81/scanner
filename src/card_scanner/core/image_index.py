@@ -336,11 +336,15 @@ def _building(directory):
 def _put(path, data):
     """A file whole or not at all: to a temporary name, on disk (fsync), then renamed over its name"""
     temporary = path.with_name(path.name + '.tmp')
-    with open(temporary, 'wb') as f:
-        f.write(data)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(temporary, path)
+    try:
+        with open(temporary, 'wb') as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
 def _generation_of(name):

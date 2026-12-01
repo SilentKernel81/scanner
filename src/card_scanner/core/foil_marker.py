@@ -90,12 +90,6 @@ def set_line(lines):
     return None
 
 
-def set_line_box(lines):
-    """The box of the set line (see set_line), or None"""
-    line = set_line(lines)
-    return line['box'] if line else None
-
-
 def symbol_read(line):
     """
     The marker the OCR itself read on a set line: 'foil' (a star), 'non-foil' (a dot), or 'unknown'

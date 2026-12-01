@@ -7,7 +7,6 @@ os.environ immediately, so no restart is needed.
 """
 import ipaddress
 import os
-import re
 import socket
 from urllib.parse import urlparse
 
