@@ -545,9 +545,12 @@ function applyReadingState(reading) {
     if (!reading) return;
     overviewReading('reading', reading);
     const evidence = reading.mode === 'evidence';
+    const alone = evidence && Boolean(reading.accept_image_alone);
     $('toggle-reading-evidence').checked = evidence;
-    $('toggle-picture-alone').checked = evidence && Boolean(reading.accept_image_alone);
+    $('toggle-picture-alone').checked = alone;
     $('toggle-picture-alone').disabled = !evidence;
+    $('toggle-premodern-tiebreak').checked = alone && Boolean(reading.premodern_tiebreak);
+    $('toggle-premodern-tiebreak').disabled = !alone;
     $('toggle-extend-index').checked = Boolean(reading.extend_index);     // independent of the mode: it only keeps the index current
     $('reading-evidence-desc').textContent = evidence
         ? 'Compared with every printing\'s picture; a clear match settles the card'
@@ -709,6 +712,18 @@ function bindReading() {
             if (!ok) { toggle.checked = false; return; }
         }
         socket.emit('set_reading_mode', {accept_image_alone: toggle.checked});
+    });
+    $('toggle-premodern-tiebreak').addEventListener('change', async event => {
+        const toggle = event.target;
+        if (toggle.checked) {
+            const ok = await confirmDialog({
+                title: 'Break ties on pre-modern reprints?',
+                message: 'Experimental: uses the set symbol ("shield") and bottom collector number to pick among tied 1993–2014 printings of the same card. Not yet calibrated on a large set of real camera captures — check what is added.',
+                confirmText: 'Turn on', danger: true
+            });
+            if (!ok) { toggle.checked = false; return; }
+        }
+        socket.emit('set_reading_mode', {premodern_tiebreak: toggle.checked});
     });
     // (not a risk to what is added - it only fetches pictures - so no confirmation; the event itself is guarded and the page goes back if declined)
     $('toggle-extend-index').addEventListener('change', event =>

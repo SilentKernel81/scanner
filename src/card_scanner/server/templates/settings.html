@@ -291,6 +291,13 @@
                                 </span>
                                 <input type="checkbox" class="switch" id="toggle-picture-alone">
                             </label>
+                            <label class="switch-row">
+                                <span class="switch-text">
+                                    <span class="switch-title" data-guarded>Break ties on pre-modern reprints (1993–2014)</span>
+                                    <span class="switch-desc">Experimental: when whole-card matching ties across same-card pre-2015 printings, compare the set symbol ("shield") and bottom collector number. Needs the shield index and "Add a card only the picture decided".</span>
+                                </span>
+                                <input type="checkbox" class="switch" id="toggle-premodern-tiebreak">
+                            </label>
                         </details>
                     </div>
 
@@ -578,6 +585,6 @@
 
     <script src="{{ url_for('static', filename='js/audio.js') }}?v=30"></script>
     <script src="{{ url_for('static', filename='js/common.js') }}?v=32"></script>
-    <script src="{{ url_for('static', filename='js/settings.js') }}?v=35"></script>
+    <script src="{{ url_for('static', filename='js/settings.js') }}?v=36"></script>
 </body>
 </html>
