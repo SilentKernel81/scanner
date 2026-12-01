@@ -156,6 +156,7 @@ def reading_status():
     missing = missing if isinstance(missing, int) else None        # a plain number for the page, or nothing
     return {'mode': identification.reading_mode if identification else 'cascade',
             'accept_image_alone': bool(identification.accept_image_alone) if identification else False,
+            'premodern_tiebreak': bool(identification.premodern_tiebreak) if identification else False,
             # extend the index by itself after a card data download (only when it exists), and a build's progress for the banner
             'extend_index': extend_index_wanted(),
             'index_build': index_progress(),
@@ -437,7 +438,8 @@ def handle_set_reading_mode(data=None):
     mode = data.get('mode')
     alone = data.get('accept_image_alone')
     extend = data.get('extend_index')
-    if (mode is not None and mode not in ('cascade', 'evidence')) or any(value is not None and not isinstance(value, bool) for value in (alone, extend)):
+    premodern = data.get('premodern_tiebreak')
+    if (mode is not None and mode not in ('cascade', 'evidence')) or any(value is not None and not isinstance(value, bool) for value in (alone, extend, premodern)):
         emit('error', {'message': 'Not a reading mode'})
         return
     if mode is not None:
@@ -446,6 +448,8 @@ def handle_set_reading_mode(data=None):
         app_settings.set('reading_accept_image_alone', alone)
     if extend is not None:
         app_settings.set('reading_extend_index', extend)
+    if premodern is not None:
+        app_settings.set('reading_premodern_tiebreak', premodern)
     status = reading_status()
     emit('reading_mode_changed', status)
     log_to_client(f"Card reading: {status['mode']}" + (' (the picture alone may add a card)' if status['mode'] == 'evidence' and status['accept_image_alone'] else ''),

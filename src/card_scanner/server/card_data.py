@@ -629,6 +629,10 @@ def start_index_update(on_done=None):
             existing_index = printing_check.index() if printing_check else None
             embedder = visual_embed.load() if getattr(existing_index, 'embeds', None) is not None else None
             extra = {'embedder': embedder} if embedder is not None else {}
+            if hasattr(database, 'printing_frames'):
+                frames = database.printing_frames()
+                if frames:
+                    extra['frames'] = frames
             built = image_index.build(database.printing_images(), printing_check.index_folder, fetch=True, log=logger.info,
                                       progress=progress, cancel=index_cancel, **extra)
             kept, new, skipped = built

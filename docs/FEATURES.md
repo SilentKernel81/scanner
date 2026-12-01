@@ -66,6 +66,16 @@ game sits behind one interface (`games/`), so another could be added.
   of 49 such decisions in the data, all of them right. Since 2026-10-21 a picture far ahead of the second-nearest printing needs no name
   (6 of 49 refused then, all right, none more wrong - measured on saved pictures with the real OCR); a collector line naming another
   printing of the same card, or another card whose name OCR read, still refuses it. Not yet seen on a live scan.
+- **Pre-modern tie-breaking** (since 2026-12-01, **off by default** — `reading.premodern_tiebreak: false`):
+  for `1993` / `1997` / `2003` frame cards (which have no bottom-left 3-letter set code) when whole-card
+  matching ties across same-card reprints, breaks ties using per-printing `32 × 24` set-symbol ("shield")
+  matching (`data/image_index/shields_manifest.json`, built automatically during `image_index.build` or via
+  `scripts/build_shield_index.py`), full-width bottom `N/NNN` collector numbers (when OCR is on), and outer
+  border narrowing (never adds on border alone). Routed through the same `accept_printing` guards (`0.50`
+  floor, index coverage, OCR name confirmation) and a reference-to-reference same-symbol guard so *The List*,
+  promos, `9ED`/`10E` star foils, and no-symbol early sets abstain to review. Measured on synthetic degraded
+  Scryfall pre-modern reprints only (90/90 right OCR off, 37/37 right with real `light-ocr`, 0 wrong);
+  **never tried on real physical camera captures of pre-modern cards yet**, and **not ported to the Android app yet**.
 - **OCR in doubt:** a local text reader gets the name, collector number and set code in about
   0.1 s on a GPU (0.7 s on a CPU) for what the picture does not settle.
 - **A vision AI last,** only when neither the picture nor OCR can confirm (full-art and borderless cards, a soft

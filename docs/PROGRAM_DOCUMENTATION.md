@@ -1776,6 +1776,20 @@ indistinguishable from glare by these signals; the picture alone (`accept_image_
 
 *Not done* (decided or deferred): the single worker pool that would replace the OCR and AI workers is **decided against** (see the plan); the finish hint covers review items only.
 
+### Pre-modern tie-breaking (off by default; since 2026-12-01)
+
+Pre-2015 printings (`1993`, `1997`, `2003` frames) have no bottom-left 3-letter set code, so same-art reprints tie in whole-card `phash_rgb_v1` matching and rule A2 (`decide_printing`) returns `review`. When `reading.premodern_tiebreak` is enabled (`config.yaml`, `data/settings.json` `reading_premodern_tiebreak`, **off by default**), `PrintingCheck.live_read` gathers all indexed candidates within `TIE_WINDOW` (`0.06`, up to 25) of the best match when orientation is established and runs the pure rule `core/reading/decide.decide_premodern_tie`:
+
+- **Eligibility:** at least 2 candidates, whole-card `best >= 0.50` (`TIE_MIN_SIMILARITY`), `lead < 0.05`, every tied candidate in `('1993', '1997', '2003')`, and every tied candidate sharing the same non-empty `oracle_id` (same card only).
+- **Signals (`core/set_symbol.py`):**
+  1. **Border narrowing (`classify_border`):** narrows the tied pool by outer rim color (`white` / `black` / `gold`), but **never** decides on border alone (`reason: 'border_only'`).
+  2. **Bottom `N/NNN` collector number (`read_bottom_number`, OCR on):** reads the full-width bottom strip (`x: 0.0..1.0`) for `1998–2014` collector numbers (`142/350`). Matches printed base numbers (stripping Scryfall's `SET-` prefix for *The List* and trailing `★` markers for `9ED`/`10E` foils so `plst #SOK-27` vs `sok #27` and `9ed #38★` vs `9ed #38` both match and abstain) and cross-checks against distinct shields.
+  3. **Set symbol ("collection shield") matching (`score_candidates`):** compares a padded search window around the frame's type-line shield box against per-printing `32 × 24` uint8 grayscale patches (`data/image_index/shields_manifest.json`, combined `0.30` gray + `0.70` Sobel-edge NCC). Requires no no-symbol early set (`lea`, `leb`, `2ed`, `3ed`, `4ed`, `5ed`, `ced`, `cei`, `fbb`, `4bb`, `sum`, `itp`, `rqs`, `s00`, `30a`) in the pool, all remaining candidates present in `ShieldIndex`, inner reference-to-reference similarity `< 0.72` (`SHIELD_SAME_SYMBOL_MAX`), winner score `>= 0.50`, winner lead `>= 0.12`, and chosen whole-card similarity `>= 0.50`.
+- **Guards and logging:** every tiebreak decision passes through `decide.accept_printing` (same `0.50` floor, `accept_image_alone`, `index_covers`, `in_data`, `strip_names`, and `ocr_on -> needs_ocr` name confirmation) and updates both `premodern_tie` and `decision` (`path: 'tiebreak'`, `tiebreak_source`) in `data/logs/reading.jsonl`.
+- **Building the shield index:** `image_index.build` extracts shield patches automatically from the same decoded Scryfall images whenever `frames` is passed (`scripts/build_image_index.py` and `server/card_data.py`), and `scripts/build_shield_index.py` backfills an existing index from a local image folder or politely from Scryfall.
+- **Measured** (`scripts/experiments/image_match/benchmark_premodern_tiebreak.py` on the shipped code and `32 × 24` `ShieldIndex`, 2026-12-01): on 500 synthetic degraded `1993`/`1997`/`2003` reprints with OCR off, Rule A2 decided 132 (0 wrong), tiebreak decided **90 (0 wrong, all `shield`)**, 278 abstained; on 150 synthetic degraded `1998–2014` reprints with real `light-ocr`, Rule A2 decided 40 (0 wrong), tiebreak decided **37 (0 wrong: 25 `shield`, 12 `collector_number`)**, 73 abstained.
+- **Not tested / not done:** never measured on real physical camera captures of `1993`/`1997`/`2003` cards (only 3 exist in `eval.json`); shared hand-written test cases live in `tests/data/reading_tiebreak_cases.json`, and the Android app (`Decide.kt` / `PictureReader.kt`) has not been ported yet.
+
 ## Database
 
 One SQLite file, `data/cards_database.db`.

@@ -9,12 +9,15 @@
 # abstaining whenever two candidates share the same symbol (The List, promos, gold-border WC decks,
 # or no-symbol early sets).
 #
-# Measured (scripts/experiments/image_match/benchmark_premodern_tiebreak.py, 2026-12-01):
-#   - 500 degraded pre-modern (1993/1997/2003) same-art ties at 32 x 24:
-#       score >= 0.50, lead >= 0.12, same-symbol guard < 0.72 -> 178 / 178 right (100.0%, 0 wrong)
-#   - 300 real camera captures (eval.json, no strip) at 32 x 24:
-#       score >= 0.50, lead >= 0.12, same-symbol guard < 0.72 -> 202 / 203 right (99.5%)
-#   - Not yet measured on real physical captures of 1993 / 1997 / 2003 cards.
+# Measured on the SHIPPED code (scripts/experiments/image_match/benchmark_premodern_tiebreak.py, 2026-12-01,
+# 32 x 24 ShieldIndex + decide_premodern_tie + accept_printing + PrintingCheck.live_read):
+#   - 500 degraded pre-modern (1993/1997/2003) reprints, OCR OFF (shield + border narrowing):
+#       Rule A2 image alone: 132 right, 0 wrong; pre-modern tiebreak: 90 right, 0 wrong (shield: 90);
+#       abstained to review: 278.
+#   - 150 degraded 1998-2014 reprints, OCR ON (real light-ocr, bottom N/NNN + shield + border narrowing):
+#       Rule A2 image alone: 40 right, 0 wrong; pre-modern tiebreak: 37 right, 0 wrong (shield: 25,
+#       collector_number: 12); abstained to review: 73.
+# NOT measured: real physical camera captures of 1993 / 1997 / 2003 cards (eval.json holds only 3).
 
 import contextlib
 import hashlib
@@ -62,9 +65,13 @@ SEARCH_PAD_X = 0.035
 GRAY_WEIGHT = 0.30
 EDGE_WEIGHT = 0.70
 
-# Early sets that print no set symbol beside the type line: never resolved by shield matching
+# Early sets that print no set symbol beside the type line (verified by shield-box edge energy on
+# Scryfall images): never resolved by shield matching. Note: ren (Renaissance) and rin (Rinascimento)
+# DO print the original expansion symbols (arn/atq/leg/drk) and are caught by template_pair_similarity
+# (measured 0.948-0.967 between ren/rin and original sets).
 NO_SYMBOL_SETS = frozenset({
     'lea', 'leb', '2ed', '3ed', '4ed', '5ed', 'ced', 'cei', 'fbb', '4bb', 'sum',
+    'itp', 'rqs', 's00', '30a',
 })
 
 # Full-width bottom strip for pre-modern collector numbers ("142/350" sits bottom-center/right on 1997/2003 frames)
@@ -408,41 +415,88 @@ def write(directory, ids, patches, built=None):
     return manifest
 
 
-def build(printings, directory, image_dir=None, workers=8, log=print):
+def build(printings, directory, image_dir=None, fetch=False, workers=8, limit=None, log=print, cancel=None):
     """
-    Build or extend the pre-modern shield index in `directory` from local card images in `image_dir`.
-    printings: iterable of (printing_id, frame) for pre-modern cards (frames in SHIELD_BOX).
+    Build or extend the pre-modern shield index in `directory` from local card images in `image_dir`
+    and/or Scryfall URLs (when `fetch=True`, respecting Scryfall's 100 ms request gap and headers).
+    printings: iterable of (printing_id, frame) or (printing_id, frame, image_uri).
     Existing patches are kept so repeated runs only process new printings.
     Returns (total_count, added_count, skipped_count).
     """
+    import threading
     directory = Path(directory)
     image_dir = Path(image_dir) if image_dir else None
     existing = ShieldIndex.load(directory)
     have = {pid: existing.patches[i].copy() for i, pid in enumerate(existing.ids)} if existing else {}
-    todo = [(pid, frame) for pid, frame in printings if frame in SHIELD_BOX and pid not in have]
+    todo = []
+    for entry in printings:
+        pid, frame = entry[0], entry[1]
+        uri = entry[2] if len(entry) > 2 else None
+        if frame in SHIELD_BOX and pid not in have:
+            todo.append((pid, frame, uri))
+    if limit:
+        todo = todo[:limit]
     log(f"Shield index: {len(have)} already stored, {len(todo)} to extract")
-    if not todo or image_dir is None:
+    if not todo or (image_dir is None and not fetch):
         return len(have), 0, len(todo)
 
+    from card_scanner.core import image_index
+    gate, next_start, stopped = threading.Lock(), [0.0], threading.Event()
+
+    def _cancelled():
+        return stopped.is_set() or (cancel is not None and cancel.is_set())
+
+    def _fetch_bytes(uri):
+        import requests
+        with gate:
+            now = time.monotonic()
+            wait = next_start[0] - now
+            if wait > 0:
+                time.sleep(wait)
+            next_start[0] = time.monotonic() + image_index.REQUEST_GAP
+        if _cancelled():
+            return None
+        try:
+            ans = requests.get(uri, headers=image_index.HEADERS, timeout=30)
+            if ans.status_code in (403, 429):
+                stopped.set()
+                return None
+            return ans.content if ans.ok else None
+        except requests.RequestException:
+            return None
+
     def _one(item):
-        pid, frame = item
-        path = image_dir / f"{pid}.jpg"
-        if not path.is_file():
+        pid, frame, uri = item
+        if _cancelled():
             return pid, None
-        bgr = cv2.imread(str(path), cv2.IMREAD_COLOR)
+        bgr = None
+        if image_dir is not None:
+            path = image_dir / f"{pid}.jpg"
+            if path.is_file():
+                bgr = cv2.imread(str(path), cv2.IMREAD_COLOR)
+        if bgr is None and fetch and uri:
+            raw = _fetch_bytes(uri)
+            if raw:
+                bgr = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
         if bgr is None:
             return pid, None
         rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
         return pid, extract_patch(rgb, frame)
 
-    added = skipped = 0
+    added = skipped = done = 0
     with ThreadPoolExecutor(max_workers=workers) as pool:
         for pid, patch in pool.map(_one, todo):
+            done += 1
             if patch is None:
-                skipped += 1
+                if not _cancelled():
+                    skipped += 1
             else:
                 have[pid] = patch
                 added += 1
+            if done % 2000 == 0 and added and not _cancelled():
+                ids = sorted(have)
+                write(directory, ids, [have[p] for p in ids])
+                log(f"Shield index checkpoint: {done}/{len(todo)} (+{added}, {skipped} skipped)")
     if added or not existing:
         ids = sorted(have)
         write(directory, ids, [have[pid] for pid in ids])
@@ -455,9 +509,12 @@ def _cli():
     import sqlite3
     from card_scanner.config import Config
 
-    parser = argparse.ArgumentParser(description="Build the pre-modern set-symbol shield index (32x24 uint8 patches) from local Scryfall images")
-    parser.add_argument('--images', type=Path, default=Path.home() / '.cache' / 'mtg-image-match' / 'images',
-                        help="Folder of <Scryfall id>.jpg card pictures")
+    parser = argparse.ArgumentParser(description="Build the pre-modern set-symbol shield index (32x24 uint8 patches)")
+    parser.add_argument('--images', type=Path, default=None,
+                        help="Optional folder of <Scryfall id>.jpg pictures to read before fetching from Scryfall")
+    parser.add_argument('--no-fetch', action='store_true',
+                        help="Do not download missing pictures from Scryfall (use --images only)")
+    parser.add_argument('--limit', type=int, default=0, help="Stop after this many new printings")
     parser.add_argument('--out', type=Path, default=Config.DATA_DIR / 'image_index',
                         help="Output index folder (default: data/image_index)")
     parser.add_argument('--db', type=Path, default=Config.DATABASE_FILE,
@@ -466,9 +523,9 @@ def _cli():
     args = parser.parse_args()
 
     conn = sqlite3.connect(f'file:{args.db}?mode=ro', uri=True)
-    rows = conn.execute("SELECT id, frame FROM cards WHERE frame IN ('1993', '1997', '2003')").fetchall()
+    rows = conn.execute("SELECT id, frame, image_uri FROM cards WHERE frame IN ('1993', '1997', '2003') ORDER BY id").fetchall()
     conn.close()
-    build(rows, args.out, image_dir=args.images, workers=args.workers)
+    build(rows, args.out, image_dir=args.images, fetch=not args.no_fetch, workers=args.workers, limit=args.limit or None)
 
 
 if __name__ == '__main__':

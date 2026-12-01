@@ -26,6 +26,7 @@ HAND = json.loads((DATA / 'reading_decision_cases.json').read_text())['cases']
 FINISH = json.loads((DATA / 'reading_finish_cases.json').read_text())['cases']
 REGRESSION = json.loads((DATA / 'reading_regression_cases.json').read_text())['cases']
 GUARD = json.loads((DATA / 'reading_guard_cases.json').read_text())['cases']
+TIEBREAK = json.loads((DATA / 'reading_tiebreak_cases.json').read_text())['cases']
 
 
 class HandWrittenCases(unittest.TestCase):
@@ -226,6 +227,42 @@ class Guards(unittest.TestCase):
     def test_the_log_writes_the_same_names(self):
         from card_scanner.core.reading import record
         self.assertIs(record.GUARDS, decide.GUARDS)
+
+
+class PremodernTiebreakCases(unittest.TestCase):
+    """decide.decide_premodern_tie on the shared hand-written JSON file (tests/data/reading_tiebreak_cases.json)"""
+
+    def test_every_case_of_the_shared_file_gives_its_answer(self):
+        for case in TIEBREAK:
+            with self.subTest(case['name']):
+                got = decide.decide_premodern_tie(case['picture'], case['tiebreak'], case.get('thresholds'))
+                exp = case['expected']
+                self.assertEqual((got['path'], got['printing_id'], got['source'], got['reason']),
+                                 (exp['path'], exp['printing_id'], exp['source'], exp['reason']), case['why'])
+
+    def test_the_inputs_are_not_changed(self):
+        for case in TIEBREAK:
+            given = copy.deepcopy(case)
+            decide.decide_premodern_tie(given['picture'], given['tiebreak'], given.get('thresholds'))
+            self.assertEqual(given, case, case['name'])
+
+    def test_tiebreak_goes_through_accept_printing_guards(self):
+        base_facts = {'accept_image_alone': True, 'index_covers': True, 'in_data': True, 'ocr_on': False, 'strip_names': None}
+        # Below picture-alone floor (0.50) -> refused with BELOW_IMAGE_FLOOR
+        low = decide.accept_printing({'path': 'tiebreak', 'printing_id': 'a', 'similarity': 0.49, 'lead': 0.01}, base_facts)
+        self.assertEqual(low, {'accepted': False, 'refused': decide.BELOW_IMAGE_FLOOR, 'needs_ocr': False})
+        # accept_image_alone off -> refused
+        off = decide.accept_printing({'path': 'tiebreak', 'printing_id': 'a', 'similarity': 0.72, 'lead': 0.01}, {**base_facts, 'accept_image_alone': False})
+        self.assertEqual(off, {'accepted': False, 'refused': decide.IMAGE_ALONE_OFF, 'needs_ocr': False})
+        # index_covers False -> refused
+        inc = decide.accept_printing({'path': 'tiebreak', 'printing_id': 'a', 'similarity': 0.72, 'lead': 0.01}, {**base_facts, 'index_covers': False})
+        self.assertEqual(inc, {'accepted': False, 'refused': decide.INDEX_INCOMPLETE, 'needs_ocr': False})
+        # OCR on -> needs_ocr True
+        ocr = decide.accept_printing({'path': 'tiebreak', 'printing_id': 'a', 'similarity': 0.72, 'lead': 0.01}, {**base_facts, 'ocr_on': True})
+        self.assertEqual(ocr, {'accepted': False, 'refused': None, 'needs_ocr': True})
+        # OCR off and passing all guards -> accepted
+        ok = decide.accept_printing({'path': 'tiebreak', 'printing_id': 'a', 'similarity': 0.72, 'lead': 0.01}, base_facts)
+        self.assertEqual(ok, {'accepted': True, 'refused': None, 'needs_ocr': False})
 
 
 if __name__ == '__main__':

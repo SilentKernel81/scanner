@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src'))
 
 from card_scanner.core import image_index, printing_check, set_symbol  # noqa: E402
-from card_scanner.core.reading import decide  # noqa: E402
+from card_scanner.core.reading import decide, record as reading_record  # noqa: E402
 from test_printing_check import FakeReader, degraded, line, synthetic_card  # noqa: E402
 
 
@@ -78,12 +78,16 @@ class PureDecidePremodernTie(unittest.TestCase):
         pic_mixed = {'candidates': [_cand('a', 0.72, oracle_id='o1'), _cand('b', 0.71, oracle_id='o2')]}
         self.assertEqual(decide.decide_premodern_tie(pic_mixed, {})['reason'], 'mixed_cards')
 
-    def test_border_narrowing_decides_unique_and_checks_conflicts(self):
+    def test_border_narrowing_never_auto_adds_alone_and_checks_conflicts(self):
         pic = {'candidates': [_cand('a', 0.72, set_code='4ed', number='10', border='white', frame='1993'),
                               _cand('b', 0.71, set_code='leg', number='20', border='black', frame='1993')]}
-        res = decide.decide_premodern_tie(pic, {'border': 'white'})
-        self.assertEqual((res['path'], res['source'], res['printing_id']), ('tiebreak', 'border', 'a'))
-        # Contradicting bottom collector number refuses border decision
+        # Border alone abstains (glare on a black border is unmeasured)
+        alone = decide.decide_premodern_tie(pic, {'border': 'white'})
+        self.assertEqual((alone['path'], alone['reason']), ('review', 'border_only'))
+        # Border + agreeing bottom collector number resolves
+        both = decide.decide_premodern_tie(pic, {'border': 'white', 'bottom_number': '10'})
+        self.assertEqual((both['path'], both['source'], both['printing_id']), ('tiebreak', 'collector_number', 'a'))
+        # Contradicting bottom collector number refuses
         conflict = decide.decide_premodern_tie(pic, {'border': 'white', 'bottom_number': '20'})
         self.assertEqual((conflict['path'], conflict['reason']), ('review', 'border_number_conflict'))
         # Border matching no candidate abstains
@@ -263,7 +267,7 @@ class LiveReadPremodernTiebreak(unittest.TestCase):
             set_symbol.build([(c['id'], c['frame']) for c in all_cards], self.idx_dir, image_dir=self.pics, log=lambda m: None)
         return printing_check.PrintingCheck(FakePremodernDb(all_cards), self.idx_dir, self.root / 'log.jsonl', 'off', 'off')
 
-    def test_shield_breaks_same_art_premodern_tie(self):
+    def test_shield_breaks_same_art_premodern_tie_and_updates_reading_log(self):
         img_a = _card_with_shield(2, frame='2003', border='black', shield_kind='circle')
         img_b = _card_with_shield(2, frame='2003', border='black', shield_kind='bars')
         cards = [
@@ -273,15 +277,23 @@ class LiveReadPremodernTiebreak(unittest.TestCase):
              'finishes': ['nonfoil'], 'frame': '2003', 'border_color': 'black', 'released_at': '2007-07-13'},
         ]
         check = self._build({'pa': img_a, 'pb': img_b}, cards)
-        # OCR off: shield alone resolves both printings
-        r_a = check.live_read(degraded(img_a), None, None, accept_image_alone=True)
-        r_b = check.live_read(degraded(img_b), None, None, accept_image_alone=True)
+        # Off by default: allow_premodern_tiebreak defaults to False
+        self.assertIsNone(check.live_read(degraded(img_a), None, None, accept_image_alone=True))
+        # Enabled: shield resolves both printings and updates decision.path in the reading log
+        log = reading_record.ReadingLog(self.root / 'reading.jsonl')
+        rec = log.new()
+        with reading_record.using(rec):
+            r_a = check.live_read(degraded(img_a), None, None, accept_image_alone=True, allow_premodern_tiebreak=True)
+        r_b = check.live_read(degraded(img_b), None, None, accept_image_alone=True, allow_premodern_tiebreak=True)
         self.assertIsNotNone(r_a)
         self.assertIsNotNone(r_b)
         self.assertEqual((r_a['path'], r_a['tiebreak_source'], r_a['card']['id']), ('tiebreak', 'shield', 'pa'))
         self.assertEqual((r_b['path'], r_b['tiebreak_source'], r_b['card']['id']), ('tiebreak', 'shield', 'pb'))
-        # With accept_image_alone=False (e.g. index incomplete): does not auto-add
-        self.assertIsNone(check.live_read(degraded(img_a), None, None, accept_image_alone=False))
+        self.assertEqual(rec.data['decision']['path'], 'tiebreak')
+        self.assertEqual(rec.data['decision']['printing_id'], 'pa')
+        self.assertEqual(rec.data['decision']['tiebreak_source'], 'shield')
+        # With accept_image_alone=False (e.g. index incomplete): accept_printing refuses it
+        self.assertIsNone(check.live_read(degraded(img_a), None, None, accept_image_alone=False, allow_premodern_tiebreak=True))
 
     def test_same_shield_reprint_abstains_instead_of_guessing(self):
         img_orig = _card_with_shield(3, frame='2003', border='black', shield_kind='circle')
@@ -293,9 +305,12 @@ class LiveReadPremodernTiebreak(unittest.TestCase):
              'finishes': ['nonfoil'], 'frame': '2003', 'border_color': 'black', 'released_at': '2020-09-25'},
         ]
         check = self._build({'dka1': img_orig, 'plst1': img_list}, cards)
-        self.assertIsNone(check.live_read(degraded(img_orig), None, None, accept_image_alone=True))
+        self.assertIsNone(check.live_read(degraded(img_orig), None, None, accept_image_alone=True, allow_premodern_tiebreak=True))
+        # Even with OCR reading '127/158', plst #DKA-127 also prints 127 so it still abstains!
+        reader = FakeReader([line('127/158', 30)])
+        self.assertIsNone(check.live_read(degraded(img_list), None, reader, accept_image_alone=True, allow_premodern_tiebreak=True))
 
-    def test_border_breaks_white_vs_black_tie_even_without_shield_index(self):
+    def test_border_alone_abstains_without_second_signal(self):
         img_w = _card_with_shield(4, frame='1997', border='white', shield_kind='circle')
         img_b = _card_with_shield(4, frame='1997', border='black', shield_kind='circle')
         cards = [
@@ -305,10 +320,8 @@ class LiveReadPremodernTiebreak(unittest.TestCase):
              'finishes': ['nonfoil'], 'frame': '1997', 'border_color': 'black', 'released_at': '1997-10-14'},
         ]
         check = self._build({'pw': img_w, 'pb': img_b}, cards, build_shields=False)
-        r_w = check.live_read(degraded(img_w), None, None, accept_image_alone=True)
-        r_b = check.live_read(degraded(img_b), None, None, accept_image_alone=True)
-        self.assertEqual((r_w['path'], r_w['tiebreak_source'], r_w['card']['id']), ('tiebreak', 'border', 'pw'))
-        self.assertEqual((r_b['path'], r_b['tiebreak_source'], r_b['card']['id']), ('tiebreak', 'border', 'pb'))
+        self.assertIsNone(check.live_read(degraded(img_w), None, None, accept_image_alone=True, allow_premodern_tiebreak=True))
+        self.assertIsNone(check.live_read(degraded(img_b), None, None, accept_image_alone=True, allow_premodern_tiebreak=True))
 
     def test_bottom_collector_number_breaks_tie_when_ocr_on(self):
         img_a = _card_with_shield(5, frame='2003', border='black', shield_kind='circle')
@@ -322,10 +335,19 @@ class LiveReadPremodernTiebreak(unittest.TestCase):
         check = self._build({'pa': img_a, 'pb': img_b}, cards, build_shields=False)
         # FakeReader returns the bottom-right '184/249' line on the full-width bottom strip
         reader = FakeReader([line('© 1993-2010 Wizards of the Coast 184/249', 30)])
-        reading = check.live_read(degraded(img_b), None, reader, accept_image_alone=True)
+        reading = check.live_read(degraded(img_b), None, reader, accept_image_alone=True, allow_premodern_tiebreak=True)
         self.assertIsNotNone(reading)
         self.assertEqual((reading['path'], reading['tiebreak_source'], reading['card']['id']), ('tiebreak', 'collector_number', 'pb'))
         self.assertTrue(reading['needs_ocr'])
+
+    def test_image_index_build_extracts_shields_when_frames_given(self):
+        img_a = _card_with_shield(2, frame='2003', border='black', shield_kind='circle')
+        cv2.imwrite(str(self.pics / 'p2003.jpg'), cv2.cvtColor(img_a, cv2.COLOR_RGB2BGR))
+        out = self.root / 'auto_idx'
+        image_index.build([('p2003', None)], out, image_dir=self.pics, fetch=False, log=lambda m: None, frames={'p2003': '2003'})
+        loaded = set_symbol.ShieldIndex.load(out)
+        self.assertIsNotNone(loaded)
+        self.assertIsNotNone(loaded.patch('p2003'))
 
 
 if __name__ == '__main__':
