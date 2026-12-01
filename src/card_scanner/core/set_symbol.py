@@ -17,7 +17,10 @@
 #   - 150 degraded 1998-2014 reprints, OCR ON (real light-ocr, bottom N/NNN + shield + border narrowing):
 #       Rule A2 image alone: 40 right, 0 wrong; pre-modern tiebreak: 37 right, 0 wrong (shield: 25,
 #       collector_number: 12); abstained to review: 73.
-# NOT measured: real physical camera captures of 1993 / 1997 / 2003 cards (eval.json holds only 3).
+#   - 98 real webcam captures (2026-12-01, standalone): 2/2 distinct-shield tiebreaks matched owner
+#       review picks (Giant Growth m14 #174, Overrun m12 #186; 0 wrong); M10-M14 Core Set ties safely
+#       abstained via same_symbol; ~7 px bottom N/NNN text was unread by light-ocr at ~1000 px.
+# NOT measured: large real-camera pre-modern set (especially 1993 / 1997 frames).
 
 import contextlib
 import hashlib
