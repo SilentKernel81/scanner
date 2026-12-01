@@ -48,12 +48,14 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from card_scanner.core import card_ocr, foil_marker, image_index, visual_embed
+from card_scanner.core import card_ocr, foil_marker, image_index, set_symbol, visual_embed
 from card_scanner.core.database import names_match as database_names_match, search_key as database_search_key
 # The decision itself is a pure function of plain data (core/reading/decide.py, docs/plans/READING_REFACTOR_PLAN.md); this module GATHERS the evidence
 # for it. AGREE_BELOW and IMAGE_LEAD are defined there and kept here under the names this module always exported.
 from card_scanner.core.reading import capture as reading_capture, record as reading_record
-from card_scanner.core.reading.decide import AGREE_BELOW, IMAGE_LEAD, accept_printing, confirm_by_ocr, decide_finish, decide_printing, plain_number
+from card_scanner.core.reading.decide import (AGREE_BELOW, IMAGE_LEAD, TIE_MIN_SIMILARITY, TIE_WINDOW, accept_printing,
+                                              confirm_by_ocr, decide_finish, decide_premodern_tie, decide_printing,
+                                              plain_number, premodern_tie_pool)
 
 logger = logging.getLogger('ai')
 
@@ -126,6 +128,8 @@ MARKER_FRAME = '2015'
 # More printings than this that the picture cannot tell apart from its best match (a blank or featureless picture ties thousands) is too ambiguous to say the card prints a marker, and each one is a
 # database read: past it the answer is 'no' without looking. Same-art reprints are a handful to a few dozen (basic lands the most).
 MARKER_MAX_TIED = 200
+# Pre-modern tie-breaking: maximum printings within TIE_WINDOW of the best match to compare (beyond this is too ambiguous)
+TIE_MAX_CANDIDATES = 25
 # What a card read by live_read is said to be read by (route_identified's `reader`, the scanned-cards log): the picture ALONE (its printing is the best match, clear of the next; nothing else decided it)
 # or the picture WITH the collector line (the strip named a printing the picture agrees with: 'strong'). Two names so the log says which: how much OCR contributes is the question the metrics are for.
 PICTURE_READER = 'picture'
@@ -427,6 +431,9 @@ class PrintingCheck:
         self.finish_for = finish_for
         self._index = None
         self._index_stamp = 'not looked at yet'   # meta.json's modification time when the index was loaded (None: no index)
+        self._shields = None
+        self._shields_stamp = 'not looked at yet'
+        self._shields_lock = threading.Lock()
         self._embedder = embedder
         self._embedder_checked = embedder is not None
         self._embedder_lock = threading.Lock()
@@ -484,6 +491,21 @@ class PrintingCheck:
                 self._said_no_index = True
                 logger.info("Printing check: no image index (build one with scripts/build_image_index.py): nothing is checked")
             return self._index
+
+    def shields(self):
+        """Pre-modern shield patch store (set_symbol.ShieldIndex), loaded lazily on first pre-modern tie and reloaded if rebuilt; None if absent."""
+        meta = self.index_folder / set_symbol.MANIFEST
+        try:
+            stamp = meta.stat().st_mtime_ns
+        except OSError:
+            stamp = None
+        with self._shields_lock:
+            if stamp != self._shields_stamp:
+                self._shields = set_symbol.ShieldIndex.load(self.index_folder) if stamp is not None else None
+                self._shields_stamp = stamp
+                if self._shields is not None:
+                    logger.info(f"Printing check: shield index loaded ({len(self._shields)} pre-modern printings, built {self._shields.built})")
+            return self._shields
 
     # ------------------------------------------------------------------ the check
 
@@ -775,8 +797,115 @@ class PrintingCheck:
         for printing_id, similarity in zip(printing_ids, search['sims']):
             card = cards[printing_id] = fetched.get(printing_id) or {}
             candidates.append({'id': printing_id, 'similarity': float(similarity), 'set': card.get('set_code'), 'number': card.get('number'),
-                               'oracle_id': card.get('oracle_id'), 'finishes': card.get('finishes') or []})
+                               'oracle_id': card.get('oracle_id'), 'finishes': card.get('finishes') or [],
+                               'frame': card.get('frame'), 'border_color': card.get('border_color'), 'released_at': card.get('released_at')})
         return {'rotated': bool(search['rotated']), 'candidates': candidates}, cards
+
+    def _tied_picture_evidence(self, search):
+        """
+        All indexed printings within TIE_WINDOW of the best match (nearest first, up to TIE_MAX_CANDIDATES),
+        for pre-modern tie-breaking (a reprint like Llanowar Elves or a basic land can have > 5 tied printings).
+        Returns (picture, cards) or (None, None) when too few or too many printings tie.
+        """
+        index = search['index']
+        if 'similarities' in search:
+            sims_all = search['similarities']
+            best_sim = float(sims_all.max()) if len(sims_all) else -1.0
+            if best_sim < TIE_MIN_SIMILARITY:
+                return None, None
+            rows = np.flatnonzero(sims_all >= best_sim - TIE_WINDOW)
+            if len(rows) < 2 or len(rows) > TIE_MAX_CANDIDATES:
+                return None, None
+            order = rows[np.argsort(-sims_all[rows], kind='stable')]
+            sims = sims_all[order].astype(np.float64)
+        else:
+            distances = search['distances']
+            if not len(distances):
+                return None, None
+            best_dist = int(distances.min())
+            best_sim = float(image_index.similarity(best_dist))
+            if best_sim < TIE_MIN_SIMILARITY:
+                return None, None
+            max_dist = best_dist + int(np.floor(TIE_WINDOW * image_index.HASH_BITS / 2.0))
+            rows = np.flatnonzero(distances <= max_dist)
+            if len(rows) < 2 or len(rows) > TIE_MAX_CANDIDATES:
+                return None, None
+            order = rows[np.argsort(distances[rows], kind='stable')]
+            sims = image_index.similarity(distances[order])
+        printing_ids = [index.ids[int(row)] for row in order]
+        fetched = self._cards_by_ids(printing_ids)
+        cards, candidates = {}, []
+        for printing_id, similarity in zip(printing_ids, sims):
+            card = cards[printing_id] = fetched.get(printing_id) or {}
+            candidates.append({'id': printing_id, 'similarity': float(similarity), 'set': card.get('set_code'), 'number': card.get('number'),
+                               'oracle_id': card.get('oracle_id'), 'finishes': card.get('finishes') or [],
+                               'frame': card.get('frame'), 'border_color': card.get('border_color'), 'released_at': card.get('released_at')})
+        return {'rotated': bool(search['rotated']), 'candidates': candidates}, cards
+
+    def _try_premodern_tiebreak(self, upright_rgb, search, ocr):
+        """
+        Attempt to resolve a pre-modern (1993/1997/2003) same-card tie using border color,
+        full-width bottom collector number ('N/NNN'), and set-symbol ("collection shield") matching.
+        Returns (tie_decision, card) when resolved, else None. Never raises.
+        """
+        try:
+            tie_picture, tie_cards = self._tied_picture_evidence(search)
+            if tie_picture is None:
+                return None
+            pool, fail_reason = premodern_tie_pool(tie_picture)
+            if pool is None:
+                return None
+
+            border = set_symbol.classify_border(upright_rgb)
+            work_pool = pool
+            if border in ('white', 'black', 'gold') and all(c.get('border_color') for c in work_pool):
+                matched = [c for c in work_pool if (c.get('border_color') or '').lower() == border]
+                if 0 < len(matched) < len(work_pool):
+                    work_pool = matched
+
+            bottom_number = ''
+            if ocr is not None:
+                try:
+                    bottom_number = set_symbol.read_bottom_number(ocr, upright_rgb)
+                except Exception as e:
+                    logger.debug(f"Pre-modern tiebreak: bottom strip OCR failed ({e})")
+
+            shield_pool = work_pool
+            if bottom_number and len(work_pool) >= 2:
+                norm = plain_number(bottom_number).lower()
+                num_matched = [c for c in work_pool if c.get('number') and plain_number(c['number']).lower() == norm]
+                if 1 < len(num_matched) < len(work_pool):
+                    shield_pool = num_matched
+
+            shield_evidence = {'shields': {}, 'shield_pair_max': None, 'no_symbol_in_pool': False}
+            if len(shield_pool) >= 2:
+                shield_store = self.shields()
+                patch_for = shield_store.patch if shield_store is not None else (lambda _pid: None)
+                shield_evidence = set_symbol.score_candidates(upright_rgb, shield_pool, patch_for)
+
+            tiebreak = {'border': border, 'bottom_number': bottom_number, **shield_evidence}
+            tie_decision = decide_premodern_tie(tie_picture, tiebreak)
+            reading_record.note(
+                'premodern_tie',
+                path=tie_decision['path'],
+                source=tie_decision['source'],
+                reason=tie_decision['reason'],
+                printing_id=tie_decision['printing_id'],
+                pool_size=tie_decision['pool_size'],
+                border=border,
+                bottom_number=bottom_number or None,
+                shield_score=None if tie_decision.get('shield_score') is None else round(float(tie_decision['shield_score']), 4),
+                shield_lead=None if tie_decision.get('shield_lead') is None else round(float(tie_decision['shield_lead']), 4),
+                shield_pair_max=None if shield_evidence['shield_pair_max'] is None else round(float(shield_evidence['shield_pair_max']), 4),
+            )
+            if tie_decision['path'] == 'tiebreak':
+                chosen = tie_cards.get(tie_decision['printing_id'])
+                if chosen:
+                    return tie_decision, chosen
+            return None
+        except Exception as e:
+            logger.debug(f"Pre-modern tiebreak failed ({e})")
+            return None
 
     # ------------------------------------------------------------------ the live reading (reading.mode: evidence)
 
@@ -889,6 +1018,15 @@ class PrintingCheck:
                                         similarity=None if decision['similarity'] is None else round(decision['similarity'], 4))
                 else:
                     reading_record.note('decision', v2_tried=True)
+        if not (verdict['accepted'] or verdict['needs_ocr']) and decision['path'] == 'review' and accept_image_alone:
+            if search.get('known_upright') or orientation_established(search):
+                tie_result = self._try_premodern_tiebreak(as_read(read_turned), search, ocr)
+                if tie_result is not None:
+                    tie_decision, tie_card = tie_result
+                    strip_names = self._strip_names(search['index'], strip, tie_decision['printing_id'])
+                    if strip_names not in ('unindexed', 'unknown', 'lookup_failed'):
+                        decision, card = tie_decision, tie_card
+                        verdict = {'accepted': ocr is None, 'refused': None, 'needs_ocr': ocr is not None}
         if verdict['refused']:
             reading_record.refuse(verdict['refused'])
         if not (verdict['accepted'] or verdict['needs_ocr']):
@@ -898,11 +1036,15 @@ class PrintingCheck:
         # which sent every 2014 - 2023 card to review); on another printing only its own finishes count - unknown goes on to the AI's foil check, or review.
         # With OCR off the network was asked at the FIXED place, measured on LTR-on cards only: prints_a_marker there
         marker = marker_on_line(card) if ocr is not None else prints_a_marker(card)
-        return {'path': decision['path'], 'card': card, 'strip': {'number': strip['number'], 'set': strip['set']},
-                'finish': decide_finish(card.get('finishes'), strip['symbol'] if marker else 'unknown', strip['net'] if marker else None),
-                'similarity': decision['similarity'], 'lead': decision['lead'],
-                # which way up the search found the card - the strip above was read turned so; the full-card confirmation reads it so too (_ocr_names)
-                'rotated': bool(search['rotated'])}
+        result = {'path': decision['path'], 'card': card, 'strip': {'number': strip['number'], 'set': strip['set']},
+                  'finish': decide_finish(card.get('finishes'), strip['symbol'] if marker else 'unknown', strip['net'] if marker else None),
+                  'similarity': decision['similarity'], 'lead': decision['lead'],
+                  # which way up the search found the card - the strip above was read turned so; the full-card confirmation reads it so too (_ocr_names)
+                  'rotated': bool(search['rotated'])}
+        if decision['path'] == 'tiebreak':
+            result['tiebreak_source'] = decision['source']
+            result['needs_ocr'] = ocr is not None
+        return result
 
     def finish_named_by_strip(self, strip, name):
         """
