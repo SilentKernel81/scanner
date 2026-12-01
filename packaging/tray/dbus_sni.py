@@ -5,7 +5,7 @@ Zero external dependencies (talks directly to the session D-Bus Unix socket), so
 inside a portable AppImage on Wayland and X11 (Hyprland/Waybar, KDE Plasma, GNOME with
 AppIndicator, XFCE, Cinnamon, Sway, Quickshell/Omarchy) without GTK, Qt, or libappindicator.
 
-Standalone-only file (lives under packaging/tray/ so syncing from scanner-server never touches it).
+Shared by the standalone Card Scanner AppImage and the Camera Station AppImage.
 """
 from __future__ import annotations
 
@@ -650,6 +650,112 @@ def _render_card_icon_stdlib(size: int) -> tuple[int, int, bytes]:
     return (size, size, bytes(out))
 
 
+def render_station_icon_argb(size: int = 48) -> tuple[int, int, bytes]:
+    """
+    Render the Camera Station icon (matching packaging/mtg-scanner-station.svg: teal-to-blue
+    rounded square with a white camera body and lens ring) as big-endian ARGB32 bytes for SNI
+    IconPixmap. Uses Pillow when installed, else a clean stdlib renderer (no extra deps).
+    """
+    try:
+        from PIL import Image, ImageDraw
+    except ImportError:
+        return _render_station_icon_stdlib(size)
+
+    scale = 4
+    s = size * scale
+    img = Image.new('RGBA', (s, s), (0, 0, 0, 0))
+
+    # Diagonal teal-to-blue gradient (#0ea5e9 -> #2563eb) masked to a rounded square
+    grad = Image.new('RGBA', (s, s))
+    pixels = grad.load()
+    denom = max(1, 2 * (s - 1))
+    for y in range(s):
+        for x in range(s):
+            t = (x + y) / denom
+            r = int(0x0e + (0x25 - 0x0e) * t)
+            g = int(0xa5 + (0x63 - 0xa5) * t)
+            b = int(0xe9 + (0xeb - 0xe9) * t)
+            pixels[x, y] = (r, g, b, 255)
+
+    mask = Image.new('L', (s, s), 0)
+    mdraw = ImageDraw.Draw(mask)
+    pad = round(16 * s / 256)
+    radius = round(56 * s / 256)
+    mdraw.rounded_rectangle([pad, pad, s - pad, s - pad], radius=radius, fill=255)
+    img.paste(grad, (0, 0), mask)
+
+    draw = ImageDraw.Draw(img)
+    stroke = max(1, round(14 * s / 256))
+    # Camera body + top bump
+    draw.rounded_rectangle(
+        [round(52 * s / 256), round(86 * s / 256), round(204 * s / 256), round(192 * s / 256)],
+        radius=round(18 * s / 256), outline=(255, 255, 255, 255), width=stroke,
+    )
+    draw.rounded_rectangle(
+        [round(96 * s / 256), round(62 * s / 256), round(160 * s / 256), round(94 * s / 256)],
+        radius=round(10 * s / 256), outline=(255, 255, 255, 255), width=stroke,
+    )
+    # Lens circle in the center
+    cx, cy, lr = round(128 * s / 256), round(139 * s / 256), round(28 * s / 256)
+    draw.ellipse([cx - lr, cy - lr, cx + lr, cy + lr], outline=(255, 255, 255, 255), width=stroke)
+
+    img = img.resize((size, size), Image.Resampling.LANCZOS)
+    rgba = img.tobytes()
+    argb = bytearray(len(rgba))
+    argb[0::4] = rgba[3::4]
+    argb[1::4] = rgba[0::4]
+    argb[2::4] = rgba[1::4]
+    argb[3::4] = rgba[2::4]
+    return (size, size, bytes(argb))
+
+
+def _render_station_icon_stdlib(size: int) -> tuple[int, int, bytes]:
+    """Fallback camera station icon without Pillow (teal-blue rounded tile + white camera & lens)."""
+    out = bytearray(size * size * 4)
+    pad = size * 16.0 / 256.0
+    rad = size * 56.0 / 256.0
+    inner_lo, inner_hi = pad + rad, size - pad - rad
+    bx0, bx1 = size * 52.0 / 256.0, size * 204.0 / 256.0
+    by0, by1 = size * 86.0 / 256.0, size * 192.0 / 256.0
+    tx0, tx1 = size * 96.0 / 256.0, size * 160.0 / 256.0
+    ty0 = size * 64.0 / 256.0
+    thick = max(1.5, size * 14.0 / 256.0)
+    cx, cy = size * 128.0 / 256.0, size * 139.0 / 256.0
+    lr = size * 28.0 / 256.0
+    denom = max(1.0, 2.0 * (size - 1))
+    for y in range(size):
+        py = y + 0.5
+        for x in range(size):
+            px = x + 0.5
+            # Rounded-square mask
+            if px < pad or px > size - pad or py < pad or py > size - pad:
+                continue
+            dx = max(inner_lo - px, 0.0, px - inner_hi)
+            dy = max(inner_lo - py, 0.0, py - inner_hi)
+            if dx * dx + dy * dy > rad * rad:
+                continue
+            idx = (y * size + x) * 4
+            on_body = (
+                (bx0 <= px <= bx1 and (by0 <= py <= by0 + thick or by1 - thick <= py <= by1))
+                or (by0 <= py <= by1 and (bx0 <= px <= bx0 + thick or bx1 - thick <= px <= bx1))
+            )
+            on_bump = (
+                (tx0 <= px <= tx1 and ty0 <= py <= ty0 + thick)
+                or (ty0 <= py <= by0 + thick and (tx0 <= px <= tx0 + thick or tx1 - thick <= px <= tx1))
+            )
+            dist = ((px - cx) ** 2 + (py - cy) ** 2) ** 0.5
+            on_lens = abs(dist - lr) <= thick * 0.55
+            if on_body or on_bump or on_lens:
+                out[idx:idx + 4] = b'\xff\xff\xff\xff'
+            else:
+                t = (x + y) / denom
+                r = int(0x0e + (0x25 - 0x0e) * t)
+                g = int(0xa5 + (0x63 - 0xa5) * t)
+                b = int(0xe9 + (0xeb - 0xe9) * t)
+                out[idx:idx + 4] = bytes((255, r, g, b))
+    return (size, size, bytes(out))
+
+
 # ---------------------------------------------------------------------------
 # Introspection XML
 # ---------------------------------------------------------------------------
@@ -811,7 +917,9 @@ class TrayIcon:
         tooltip: str = 'Running — click to open',
         icon_name: str = 'mtg-scanner',
         icon_theme_path: str | Path = '',
+        icon_pixmaps: list[tuple[int, int, bytes]] | None = None,
         on_activate: Callable[[], None] | None = None,
+        on_about_to_show: Callable[[], None] | None = None,
         menu_items: list[MenuItem] | None = None,
     ) -> None:
         self.app_id = app_id
@@ -820,10 +928,13 @@ class TrayIcon:
         self.icon_name = icon_name
         self.icon_theme_path = str(icon_theme_path) if icon_theme_path else ''
         self.on_activate = on_activate
+        self.on_about_to_show = on_about_to_show
         self.menu_items = list(menu_items or [])
         self._menu_by_id = {item.id: item for item in self.menu_items}
         self._revision = 1
-        self._pixmaps = [render_card_icon_argb(32), render_card_icon_argb(64)]
+        self._pixmaps = list(icon_pixmaps) if icon_pixmaps is not None else [
+            render_card_icon_argb(32), render_card_icon_argb(64)
+        ]
 
         self.bus_name = f'org.kde.StatusNotifierItem-{os.getpid()}-1'
         self._conn: DBusConnection | None = None
@@ -899,6 +1010,8 @@ class TrayIcon:
     def set_tooltip(self, tooltip: str) -> None:
         """Update the tray tooltip and notify the desktop panel."""
         with self._lock:
+            if tooltip == self.tooltip:
+                return
             self.tooltip = tooltip
             conn = self._conn
         if conn is not None:
@@ -906,6 +1019,29 @@ class TrayIcon:
                 conn.emit_signal('/StatusNotifierItem', self.SNI_IFACE, 'NewToolTip')
             except OSError:
                 pass
+
+    @staticmethod
+    def _menu_snapshot(items: list[MenuItem]) -> list[tuple[int, str, bool, bool]]:
+        return [(item.id, item.label, item.separator, item.enabled) for item in items]
+
+    def set_menu_items(self, menu_items: list[MenuItem]) -> bool:
+        """Replace the tray menu items, emitting DBusMenu LayoutUpdated if anything changed."""
+        new_items = list(menu_items)
+        with self._lock:
+            changed = self._menu_snapshot(new_items) != self._menu_snapshot(self.menu_items)
+            self.menu_items = new_items
+            self._menu_by_id = {item.id: item for item in new_items}
+            if not changed:
+                return False
+            self._revision += 1
+            revision = self._revision
+            conn = self._conn
+        if conn is not None:
+            try:
+                conn.emit_signal('/MenuBar', self.MENU_IFACE, 'LayoutUpdated', 'ui', (revision, 0))
+            except OSError:
+                pass
+        return True
 
     def _register_with_watcher(self) -> None:
         if self._conn is None:
@@ -1012,16 +1148,21 @@ class TrayIcon:
         if path == '/MenuBar' and iface in (self.MENU_IFACE, ''):
             if member == 'GetLayout' and len(msg.body) >= 3:
                 parent_id, depth, prop_names = int(msg.body[0]), int(msg.body[1]), list(msg.body[2])
-                layout = self.build_menu_layout(parent_id, depth, prop_names)
-                self._conn.send_reply(msg, 'u(ia{sv}av)', (self._revision, layout))
+                with self._lock:
+                    revision = self._revision
+                    layout = self.build_menu_layout(parent_id, depth, prop_names)
+                self._conn.send_reply(msg, 'u(ia{sv}av)', (revision, layout))
                 return
             if member == 'GetGroupProperties' and len(msg.body) >= 2:
                 ids, prop_names = list(msg.body[0]), list(msg.body[1])
-                self._conn.send_reply(msg, 'a(ia{sv})', (self.get_group_properties(ids, prop_names),))
+                with self._lock:
+                    group_props = self.get_group_properties(ids, prop_names)
+                self._conn.send_reply(msg, 'a(ia{sv})', (group_props,))
                 return
             if member == 'GetProperty' and len(msg.body) >= 2:
                 item_id, name = int(msg.body[0]), str(msg.body[1])
-                props = self._item_properties(item_id)
+                with self._lock:
+                    props = self._item_properties(item_id)
                 if name in props:
                     self._conn.send_reply(msg, 'v', (props[name],))
                 else:
@@ -1033,7 +1174,8 @@ class TrayIcon:
                 item_id, event_id = int(msg.body[0]), str(msg.body[1])
                 self._conn.send_reply(msg)
                 if event_id == 'clicked':
-                    item = self._menu_by_id.get(item_id)
+                    with self._lock:
+                        item = self._menu_by_id.get(item_id)
                     if item and item.enabled:
                         self._run_callback(item.callback)
                 return
@@ -1042,15 +1184,20 @@ class TrayIcon:
                 for ev in msg.body[0]:
                     item_id, event_id = int(ev[0]), str(ev[1])
                     if event_id == 'clicked':
-                        item = self._menu_by_id.get(item_id)
+                        with self._lock:
+                            item = self._menu_by_id.get(item_id)
                         if item and item.enabled:
                             self._run_callback(item.callback)
                 return
             if member == 'AboutToShow':
-                self._conn.send_reply(msg, 'b', (False,))
+                parent_id = int(msg.body[0]) if msg.body else 0
+                need_update = self._refresh_before_show(parent_id)
+                self._conn.send_reply(msg, 'b', (need_update,))
                 return
             if member == 'AboutToShowGroup':
-                self._conn.send_reply(msg, 'aiai', ([], []))
+                ids = list(msg.body[0]) if msg.body else []
+                updated = [0] if (0 in ids and self._refresh_before_show(0)) else []
+                self._conn.send_reply(msg, 'aiai', (updated, []))
                 return
 
         self._conn.send_error(
@@ -1124,6 +1271,18 @@ class TrayIcon:
             if props:
                 out.append((item_id, props))
         return out
+
+    def _refresh_before_show(self, parent_id: int) -> bool:
+        if parent_id != 0 or self.on_about_to_show is None:
+            return False
+        with self._lock:
+            before = self._revision
+        try:
+            self.on_about_to_show()
+        except Exception as e:
+            logger.debug(f"Tray on_about_to_show error: {e}")
+        with self._lock:
+            return self._revision != before
 
     @staticmethod
     def _run_callback(callback: Callable[[], None] | None) -> None:
