@@ -151,7 +151,7 @@ const CONDITIONS = ['Mint', 'Near Mint', 'Excellent', 'Good', 'Played', 'Poor'];
 const PAGE_SIZES = [25, 50, 100, 200];
 // The filters kept for the next visit. Not the "Added" batch (it comes with "Remove this
 // batch")
-const FILTER_FIELDS = ['filter-text', 'filter-tag', 'filter-price-min', 'filter-price-max'];
+const FILTER_FIELDS = ['filter-text', 'filter-price-min', 'filter-price-max'];
 // The dropdowns with ticks (several values, and "Not" for the ticked ones turned around): each
 // is {values: the ticked, not: take the others, options: [[value, label, group]] offered now}.
 // `param` is the name in the page's address: type=Creature|Instant&type_not=1
@@ -166,7 +166,7 @@ const MULTI_FILTERS = {
 const multi = Object.fromEntries(Object.keys(MULTI_FILTERS).map(id => [id, {values: new Set(), not: false, options: []}]));
 const FILTER_TICKS = ['filter-text-not', 'filter-free'];
 // ... and their names in the page's address (?set=...&rarity=rare), which can be kept as a bookmark
-const FILTER_PARAMS = {'filter-text': 'q', 'filter-tag': 'tag', 'filter-price-min': 'min',
+const FILTER_PARAMS = {'filter-text': 'q', 'filter-price-min': 'min',
                        'filter-price-max': 'max', 'filter-text-not': 'not', 'filter-free': 'free'};
 const UNDO_SECONDS = 6;
 
@@ -185,7 +185,7 @@ function recallFilters() {
     let saved = {};
     const params = new URLSearchParams(window.location.search);
     const multiParams = Object.values(MULTI_FILTERS).flatMap(field => [field.param, field.param + '_not']);
-    if ([...Object.values(FILTER_PARAMS), 'colors', ...multiParams].some(name => params.has(name))) {
+    if ([...Object.values(FILTER_PARAMS), 'tag', 'colors', ...multiParams].some(name => params.has(name))) {
         [...FILTER_FIELDS, ...FILTER_TICKS].forEach(id => {
             const value = params.get(FILTER_PARAMS[id]);
             if (value) saved[id] = FILTER_TICKS.includes(id) ? true : value;
@@ -195,13 +195,17 @@ function recallFilters() {
             const raw = params.get(field.param);
             if (raw) { saved[id] = raw.split('|').filter(Boolean); saved[id + '-not'] = params.get(field.param + '_not') === '1'; }
         });
+        // Keep legacy ?tag= bookmarks working via the unified multi-select Tags filter
+        const legacyTag = params.get('tag');
+        if (legacyTag && !saved['filter-tags']) saved['filter-tags'] = [legacyTag];
     } else {
         try { saved = JSON.parse(recall('collectionFilters', '{}')) || {}; } catch (e) { /* not ours */ }
     }
     saved = {...saved, colors: Array.isArray(saved.colors) ? saved.colors.filter(color => COLORS.some(([key]) => key === color)) : []};
     // One value as an older version kept it (text) is a list of one; the tags of the first
-    // version of the Tags dropdown were kept as `tags`
+    // version of the Tags dropdown were kept as `tags` or `filter-tag`
     if (saved.tags && !saved['filter-tags']) saved['filter-tags'] = saved.tags;
+    if (saved['filter-tag'] && !saved['filter-tags']) saved['filter-tags'] = [saved['filter-tag']];
     Object.keys(MULTI_FILTERS).forEach(id => {
         const list = Array.isArray(saved[id]) ? saved[id] : typeof saved[id] === 'string' && saved[id] ? [saved[id]] : [];
         saved[id] = list.filter(value => typeof value === 'string' && value);
@@ -362,8 +366,10 @@ function renderMulti(id) {
 }
 
 function updateMultiSummary(id) {
-    const box = $(id), filter = multi[id];
-    box.querySelector('summary').textContent = multiSummary(id);
+    const box = $(id), filter = multi[id], summary = box.querySelector('summary');
+    const text = multiSummary(id);
+    summary.innerHTML = `<span class="multi-label">${escapeHtml(text)}</span>`;
+    summary.title = filter.values.size ? `${MULTI_FILTERS[id].label}: ${text}` : box.title;
     box.classList.toggle('has-choice', filter.values.size > 0);
 }
 
@@ -396,7 +402,6 @@ function fillFilterOptions() {
     fillMulti('filter-set', distinct(inventory.map(card => card.set_name)).map(value => [value]));
     fillMulti('filter-finish', gameInfo.finishes.map(([key, label]) => [key, label]));
     fillLocationFilter();
-    fillSelect('filter-tag', 'Any tag', distinct(inventory.flatMap(card => card.tags)));
     fillMulti('filter-tags', distinct(inventory.flatMap(card => card.tags)).map(value => [value]));
     // The last times cards came into the collection (one batch per "Add to collection", import
     // or scanned card), newest first (card.batches: every batch an entry has copies of, not
@@ -409,7 +414,7 @@ function fillFilterOptions() {
     }));
     const ids = [...batches.keys()].sort((a, b) => byText(batches.get(b).added_at, batches.get(a).added_at)).slice(0, 20);
     fillSelect('filter-added', 'Added any time', ids,
-               Object.fromEntries(ids.map(id => [id, `Added ${batches.get(id).added_at.slice(0, 16)} (${plural(batches.get(id).cards, 'card')})`])));
+               Object.fromEntries(ids.map(id => [id, `${batches.get(id).added_at.slice(5, 16)} (${batches.get(id).cards})`])));
     // Color chips only where the card data has color identities (Magic)
     $('filter-free-label').hidden = !gameInfo.deck_formats.length;
     const hasColors = inventory.some(card => identityOf(card));
@@ -496,9 +501,6 @@ function parseSearch(text) {
 function activeFilters() {
     // [{text, clear}] of what narrows the list now
     const chips = [];
-    const chosen = (id, label) => {
-        if ($(id).value) chips.push({text: `${label}: ${$(id).selectedOptions[0].textContent}`, clear: () => { $(id).value = ''; }});
-    };
     const text = $('filter-text').value.trim();
     if (text) {
         chips.push({text: `${$('filter-text-not').checked ? 'Not' : 'Search'}: ${text}`,
@@ -515,13 +517,11 @@ function activeFilters() {
         chips.push({text: `${filter.not ? 'Not ' : ''}${field.label}: ${names.join(', ')}`,
                     clear: () => { filter.values.clear(); filter.not = false; renderMulti(id); }});
     });
-    // (not in Arena view, where these three are neither shown nor applied: applyFilters)
-    const digital = inArena();
-    if (!digital) chosen('filter-tag', 'Tag');
-    if ($('filter-added').value) chips.push({text: $('filter-added').selectedOptions[0].textContent, clear: () => { $('filter-added').value = ''; }});
+    if ($('filter-added').value) chips.push({text: `Added: ${$('filter-added').selectedOptions[0].textContent}`, clear: () => { $('filter-added').value = ''; }});
     if ($('filter-free').checked) chips.push({text: 'Not in a deck', clear: () => { $('filter-free').checked = false; }});
     const min = $('filter-price-min').value, max = $('filter-price-max').value;
-    if ((min || max) && !digital) {
+    // (not in Arena view, where price is neither shown nor applied: applyFilters)
+    if ((min || max) && !digitalView) {
         const symbol = priceSymbol();
         chips.push({text: 'Price: ' + (min && max ? `${symbol}${min} – ${symbol}${max}` : min ? `from ${symbol}${min}` : `up to ${symbol}${max}`),
                     clear: () => { $('filter-price-min').value = ''; $('filter-price-max').value = ''; }});
@@ -568,7 +568,6 @@ function makeFilterTest() {
     // a minimum price set for the paper cards would otherwise hide every Arena card, whose
     // price is 0. The values stay in their fields, for the Physical view.
     const digital = inArena();
-    const tag = digital ? '' : $('filter-tag').value;
     const added = $('filter-added').value;
     const free = $('filter-free').checked;
     const min = digital ? NaN : parseFloat($('filter-price-min').value), max = digital ? NaN : parseFloat($('filter-price-max').value);
@@ -581,7 +580,6 @@ function makeFilterTest() {
         if (!pass('filter-set', [card.set_name])) return false;
         if (!pass('filter-finish', [card.finish])) return false;
         if (!digital && !pass('filter-location', [card.location || '(none)'])) return false;
-        if (tag && skip !== 'filter-tag' && !card.tags.includes(tag)) return false;
         if (!digital && !pass('filter-tags', card.tags)) return false;
         if (added && skip !== 'filter-added' && !batchPart(card, added)) return false;
         if (free && card.decks.length) return false;
@@ -613,7 +611,6 @@ function refreshLinkedFilters() {
     fillMulti('filter-finish', gameInfo.finishes.filter(([key]) => finishes.has(key)).map(([key, label]) => [key, label]));
     fillLocationFilter(cardsFor('filter-location'));
     listOf('filter-tags', cardsFor('filter-tags').flatMap(card => card.tags));
-    fillSelect('filter-tag', 'Any tag', distinct([...cardsFor('filter-tag').flatMap(card => card.tags), $('filter-tag').value].filter(Boolean)));
 }
 
 function applyFilters() {
@@ -644,7 +641,7 @@ function badgesHtml(card) {
         ${rarity ? `<span class="inventory-badge ${escapeHtml(rarity)}" ${only('filter-rarity', card.rarity)} title="Rarity - click to show only these">${escapeHtml(rarity.toUpperCase())}</span>` : ''}
         ${card.finish !== defaultFinish() ? `<span class="inventory-badge ${escapeHtml(card.finish)}" ${only('filter-finish', card.finish)} title="Finish - click to show only these">${escapeHtml(finishLabel(card.finish).toUpperCase())}</span>` : ''}
         ${card.location ? `<span class="inventory-badge location" ${only('filter-location', card.location)} title="Location - click to show only these">${escapeHtml(card.location)}</span>` : ''}
-        ${card.tags.map(tag => `<span class="inventory-badge tag" ${only('filter-tag', tag)} title="Tag - click to show only these">${escapeHtml(tag)}</span>`).join('')}
+        ${card.tags.map(tag => `<span class="inventory-badge tag" ${only('filter-tags', tag)} title="Tag - click to show only these">${escapeHtml(tag)}</span>`).join('')}
         ${(card.trades || []).map(trade => `<span class="inventory-badge trade" ${only('trade', trade.name)} title="Set aside for the trade &quot;${escapeHtml(trade.name)}&quot; (Trades tab) - click to show only these">Trade: ${
             escapeHtml(trade.name)}${trade.quantity < card.quantity ? ` ${trade.quantity}×` : ''}</span>`).join('')}
         ${card.decks.length ? `<span class="inventory-badge deck" title="Used in: ${escapeHtml(card.decks.join(', '))}">${
@@ -2363,13 +2360,19 @@ function bindTradeEvents() {
 
 function bindInventoryEvents() {
     // Filters
-    ['filter-tag', 'filter-added', 'filter-free', 'filter-text-not'].forEach(id => $(id).addEventListener('change', filtersChanged));
+    ['filter-added', 'filter-free', 'filter-text-not'].forEach(id => $(id).addEventListener('change', filtersChanged));
     ['filter-text', 'filter-price-min', 'filter-price-max'].forEach(id => $(id).addEventListener('input', debounce(filtersChanged, 150)));
     bindColorChips('filter-colors', filterColors, filtersChanged);
     // The dropdowns with ticks: a tick adds or removes that value, the Not tick turns them around,
     // a Find box narrows the long lists; a click anywhere else closes an open one
     Object.keys(MULTI_FILTERS).forEach(id => {
-        const panel = $(id).querySelector('.multi-panel');
+        const box = $(id), panel = box.querySelector('.multi-panel');
+        box.addEventListener('toggle', () => {
+            if (!box.open) return;
+            box.classList.remove('align-right');
+            const rect = panel.getBoundingClientRect();
+            if (rect.right > window.innerWidth - 12) box.classList.add('align-right');
+        });
         panel.addEventListener('change', event => {
             const box = event.target;
             if (box.type !== 'checkbox') return;
@@ -2390,7 +2393,7 @@ function bindInventoryEvents() {
         document.querySelectorAll('.multi-filter[open]').forEach(box => { if (!box.contains(event.target)) box.open = false; });
     });
     $('filter-clear').addEventListener('click', () => {
-        ['filter-text', 'filter-tag', 'filter-added', 'filter-price-min', 'filter-price-max'].forEach(id => { $(id).value = ''; });
+        ['filter-text', 'filter-added', 'filter-price-min', 'filter-price-max'].forEach(id => { $(id).value = ''; });
         $('filter-free').checked = false;
         $('filter-text-not').checked = false;
         filterColors.clear();
