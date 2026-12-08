@@ -1720,8 +1720,7 @@ class CardScanner:
                             not is_cached_detection and  # Only auto-capture current detections, not cached ones
                             not self.card_under_review and  # Don't auto-capture if card is being reviewed
                             not self.awaiting_new_card and  # Still the card from the last capture
-                            not self.focus_sweep_running and  # Frames are blurry while the lens moves
-                            not self.focus_probe_running and
+                            not focus_moving and  # Frames are blurry while the lens moves or settles
                             self.stable_frames >= self.required_stable_frames and
                             # this very frame passed the settle test: a held 'hiccup' frame keeps the count, never takes the photo
                             getattr(self, 'last_settle_outcome', 'settled') == 'settled'):
@@ -2097,10 +2096,36 @@ class CardScanner:
             time.sleep(0.15)
         self._run_v4l2_command('-c', f'focus_absolute={position}')
 
+    def _current_focus_roi(self):
+        """
+        Fixed inset pixel ROI (x1, y1, x2, y2) captured once before a focus sweep / probe / check
+        so every lens position is scored on the exact same card pixels (immune to smoothed_bbox
+        jitter or a brief missed detection falling back to the frame center).
+        """
+        lock = getattr(self, 'frame_lock', None)
+        if lock is None:
+            return None
+        with lock:
+            frame = getattr(self, 'current_frame', None)
+            detected = getattr(self, 'detected_card', None)
+        if frame is None:
+            return None
+        h, w = frame.shape[:2]
+        if detected is not None:
+            x1, y1, x2, y2 = detected[1]
+            dx, dy = (x2 - x1) * self.SHARPNESS_INSET, (y2 - y1) * self.SHARPNESS_INSET
+            ix1, iy1 = max(0, int(round(x1 + dx))), max(0, int(round(y1 + dy)))
+            ix2, iy2 = min(w, int(round(x2 - dx))), min(h, int(round(y2 - dy)))
+            if ix2 - ix1 >= 16 and iy2 - iy1 >= 16:
+                return (ix1, iy1, ix2, iy2)
+            return (max(0, int(x1)), max(0, int(y1)), min(w, int(x2)), min(h, int(y2)))
+        return (w // 4, h // 4, 3 * w // 4, 3 * h // 4)
+
     def _measure_focus_sharpness(self, samples=3):
         """Median sharpness of the card (or the image centre when there is no card) over a few frames"""
         values = []
         last_id = None
+        locked_roi = getattr(self, '_focus_measure_roi', None)
         for _ in range(samples):
             # Each sample from a new frame
             deadline = time.time() + 0.3
@@ -2113,7 +2138,10 @@ class CardScanner:
             if frame is None:
                 time.sleep(0.05)
                 continue
-            if detected is not None:
+            if locked_roi is not None and locked_roi[2] <= frame.shape[1] and locked_roi[3] <= frame.shape[0]:
+                x1, y1, x2, y2 = locked_roi
+                region = frame[y1:y2, x1:x2]
+            elif detected is not None:
                 x1, y1, x2, y2 = detected[1]
                 region = frame[y1:y2, x1:x2]
             else:
@@ -2145,6 +2173,7 @@ class CardScanner:
 
     def _run_focus_sweep(self, reason):
         try:
+            self._focus_measure_roi = self._current_focus_roi()
             self.log(f"Focusing ({reason}) - finding the sharpest image...")
             self._run_v4l2_command('-c', 'focus_automatic_continuous=0')
             set_focus = lambda position: self._run_v4l2_command('-c', f'focus_absolute={position}')
@@ -2165,6 +2194,7 @@ class CardScanner:
         except Exception as e:
             self.log(f"Focus sweep failed: {e}", level="error")
         finally:
+            self._focus_measure_roi = None
             self.last_focus_move = self.last_focus_sweep = time.time()
             self.focus_sweep_running = False
             self.out_of_focus_since = None
@@ -2251,7 +2281,7 @@ class CardScanner:
             self.focus_probe_running = True
             threading.Thread(target=self._run_focus_probe, daemon=True, name="Focus-Probe").start()
 
-    def _run_focus_probe(self, step=10, settle=0.5, margin=1.05):
+    def _run_focus_probe(self, step=10, settle=0.6, margin=1.12):
         """
         Follow the best focus while cards are being dropped (it drifts as the pile grows and
         the lens warms up): in the gap after a capture (~1 s), compare the card's sharpness
@@ -2262,6 +2292,7 @@ class CardScanner:
         try:
             # (all of it inside the try: an error before it left focus_probe_running True for ever,
             # and no probe, no sweep and no beep after it would ever run again)
+            self._focus_measure_roi = self._current_focus_roi()
             low, high = self.focus_range
             start = self.focus_locked_value
             direction = self.focus_probe_direction
@@ -2270,8 +2301,8 @@ class CardScanner:
             probe = start + direction * step
             self.disturbed_during_focus = False
             here = self._measure_focus_sharpness()
-            # Approaching from only 15 below keeps the card sharp enough to stay detected
-            self._move_focus(probe, approach=15)
+            # Full backlash approach (30) matches _set_manual_focus / _run_focus_sweep; locked ROI avoids needing detection during the brief move
+            self._move_focus(probe)
             time.sleep(settle)
             there = self._measure_focus_sharpness()
             if not self.disturbed_during_focus and there > here * margin:
@@ -2280,7 +2311,7 @@ class CardScanner:
                 self.focus_probe_direction = direction
                 self.log(f"Focus adjusted {start} -> {probe} ({there / max(here, 1e-6):.2f}x sharper)")
             else:
-                self._move_focus(start, approach=15)
+                self._move_focus(start)
                 if not self.disturbed_during_focus:
                     self.focus_probe_direction = -direction
                 # Log file only - every few cards would clutter the activity log
@@ -2289,6 +2320,7 @@ class CardScanner:
         except Exception as e:
             self.log(f"Focus probe failed: {e}", level="warning")
         finally:
+            self._focus_measure_roi = None
             self.last_focus_move = time.time()
             self.focus_probe_running = False
 
@@ -2313,7 +2345,7 @@ class CardScanner:
         threading.Thread(target=self._run_focus_check, daemon=True, name="Focus-Check").start()
         return True
 
-    def _run_focus_check(self, step=10, settle=0.5, margin=1.05, max_steps=3):
+    def _run_focus_check(self, step=10, settle=0.6, margin=1.12, max_steps=3):
         """
         The check before a run's first capture. Unlike the probe between two drops, which tries one
         direction per capture, nothing is waiting to be released here, so it tries BOTH directions
@@ -2322,6 +2354,7 @@ class CardScanner:
         """
         start = self.focus_locked_value
         try:
+            self._focus_measure_roi = self._current_focus_roi()
             low, high = self.focus_range
             self.disturbed_during_focus = False
             best, best_score = start, self._measure_focus_sharpness()
@@ -2332,7 +2365,7 @@ class CardScanner:
                     probe = best + direction * step
                     if not low <= probe <= high:
                         break
-                    self._move_focus(probe, approach=15)     # from below, as always: the lens has play
+                    self._move_focus(probe)                  # full backlash approach (30), matching _run_focus_sweep
                     time.sleep(settle)
                     score = self._measure_focus_sharpness()
                     if self.disturbed_during_focus or score <= best_score * margin:
@@ -2341,7 +2374,7 @@ class CardScanner:
                 if direction_found is not None or self.disturbed_during_focus:
                     break                                    # sharper this way: the other way need not be tried
             target = start if self.disturbed_during_focus else best
-            self._move_focus(target, approach=15)
+            self._move_focus(target)
             time.sleep(settle)                               # still "running": no capture of a lens on its way
             if target != start:
                 self.focus_locked_value = target
@@ -2354,10 +2387,11 @@ class CardScanner:
         except Exception as e:
             self.log(f"Focus check failed: {e}", level="warning")
             try:
-                self._move_focus(start, approach=15)         # never left at a position that was only being tried
+                self._move_focus(start)                      # never left at a position that was only being tried
             except Exception:
                 pass
         finally:
+            self._focus_measure_roi = None
             self._reset_settle_state()               # frames counted while the lens moved say nothing
             self.last_focus_move = time.time()
             self.focus_probe_running = False

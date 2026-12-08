@@ -182,10 +182,23 @@ class Reading(unittest.TestCase):
         for text, want in (('HOB ★ EN', 'foil'), ('HOB*EN', 'foil'), ('HOB ☆ EN', 'foil'), ('HOB·EN', 'non-foil'),
                            ('HOB • EN', 'non-foil'), ('SPM.EN', 'non-foil'), ('HOB EN', 'unknown'), ('HOBEN', 'unknown'),
                            ('SPM·ENLADRAWS', 'non-foil'),
+                           # mixed-case small-caps OCR reads ("FRa·En", "FRA-En") keep the dot/star and match the set line
+                           ('FRA·En lula Gaitin', 'non-foil'), ('FRa·En Baan Stls', 'non-foil'),
+                           ('FRA-En louan GreNiEr', 'non-foil'), ('FRa★En Artist', 'foil'),
                            # a blurred dot read as a dash is a dot; any other character stays unread, for review
                            ('FRA-EN', 'non-foil'), ('FRA - EN', 'non-foil'), ('FRA~EN', 'unknown'), ('FRA/EN', 'unknown')):
             self.assertEqual(foil_marker.symbol_read({'text': text, 'box': []}), want, text)
         self.assertEqual(foil_marker.symbol_read({'text': 'Illus. Somebody', 'box': []}), 'unknown')
+
+    def test_set_line_matches_mixed_case_and_concatenated_artist_without_matching_rules_text(self):
+        def line(text, top=40):
+            return {'text': text, 'confidence': 0.9, 'box': [[5, top], [200, top], [200, top + 20], [5, top + 20]]}
+        for text in ('FRA·En lula Gaitin', 'FRa·En Baan Stls', 'FRA-En louan GreNiEr',
+                     'FRAENNATHIANIEL HIMAWAN', 'FRAENDRAMSElS', 'FRAENMANUIL CASTAÑÓN'):
+            self.assertIsNotNone(foil_marker.set_line([line('C 0012', 5), line(text, 40)]), text)
+        for rules in ('When medical supplies are', 'chosen by the player', 'blade of light',
+                      'often forgotten', 'Illus. Somebody', 'Search your library'):
+            self.assertIsNone(foil_marker.set_line([line('C 0012', 5), line(rules, 40)]), rules)
 
     def test_a_sure_probability_is_an_answer_either_way(self):
         card = np.full((1200, 860, 3), 90, np.uint8)

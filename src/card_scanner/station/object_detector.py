@@ -416,10 +416,9 @@ def warp_card(frame, corners, out_h=None):
     out_w = max(2, int(out_h / CARD_ASPECT_RATIO))
     src = np.array([tl, tr, br, bl], dtype=np.float32)
     dst = np.array([[0, 0], [out_w - 1, 0], [out_w - 1, out_h - 1], [0, out_h - 1]], dtype=np.float32)
-    # Full-resolution capture warps run once per card: cubic interpolation keeps tiny collector
-    # numbers and the ~18px foil marker sharper on tilted cards; live thumbnails stay linear
-    flags = cv2.INTER_CUBIC if full_res else cv2.INTER_LINEAR
-    return cv2.warpPerspective(frame, cv2.getPerspectiveTransform(src, dst), (out_w, out_h), flags=flags)
+    # Linear interpolation avoids cubic overshoot/ringing halos around high-contrast white text
+    # and the tiny ★/• foil marker on MJPEG-compressed dark borders
+    return cv2.warpPerspective(frame, cv2.getPerspectiveTransform(src, dst), (out_w, out_h), flags=cv2.INTER_LINEAR)
 
 
 # Errors in a row before the corner network is switched off for good (until the station restarts): one bad frame or a passing

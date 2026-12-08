@@ -26,7 +26,6 @@ body.arena-view #bulk-bar,
 body.arena-view #import-button,
 body.arena-view #batch-remove,
 body.arena-view #filter-location,
-body.arena-view #filter-tag,
 body.arena-view #filter-tags,
 body.arena-view .price-range,
 body.arena-view #inventory-sort option[value^="price"],
@@ -142,7 +141,32 @@ body.arena-view .inventory-thumb {
 }
 
 .filter-row .filter-text {
-    flex: 1 1 200px;
+    flex: 1 1 240px;
+}
+
+.filter-primary .filter-clear-btn {
+    margin-left: auto;
+}
+
+/* Even grid for the attribute dropdowns: selecting a long location/set name never widens
+   a dropdown or pushes "Added any time" onto a new line */
+.filter-dropdowns {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+    gap: 8px;
+}
+
+.filter-dropdowns > .multi-filter,
+.filter-dropdowns > .select,
+.filter-dropdowns > .multi-filter > summary.select {
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+}
+
+.filter-dropdowns > .select {
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 .price-range {
@@ -173,11 +197,25 @@ body.arena-view .inventory-thumb {
 }
 
 .multi-filter > summary {
-    width: auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    width: 100%;
     min-width: 110px;
+    max-width: none;
     cursor: pointer;
     list-style: none;
     user-select: none;
+    white-space: nowrap;
+    overflow: hidden;
+}
+
+.multi-filter > summary .multi-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
 }
 
 .multi-filter > summary::-webkit-details-marker {
@@ -185,7 +223,9 @@ body.arena-view .inventory-thumb {
 }
 
 .multi-filter > summary::after {
-    content: ' ▾';
+    content: '▾';
+    flex-shrink: 0;
+    opacity: 0.7;
 }
 
 .multi-filter.has-choice > summary {
@@ -206,6 +246,11 @@ body.arena-view .inventory-thumb {
     border: 1px solid var(--border-strong);
     border-radius: var(--radius-sm);
     box-shadow: var(--shadow);
+}
+
+.multi-filter.align-right > .multi-panel {
+    left: auto;
+    right: 0;
 }
 
 .multi-panel label {

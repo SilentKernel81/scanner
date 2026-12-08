@@ -114,6 +114,20 @@ class Lens(unittest.TestCase):
         self.assertEqual((self.scanner.focus_locked_value, self.position), (400, 400))
         self.scanner.settings.set.assert_not_called()
 
+    def test_small_noise_gain_below_margin_does_not_move_focus(self):
+        # Prevent 5-9% measurement noise from ping-ponging focus between adjacent steps
+        scores = {400: 1000.0, 410: 1080.0, 390: 950.0}
+        self.scanner._measure_focus_sharpness = lambda: scores[self.position]
+        self.check()
+        self.assertEqual((self.scanner.focus_locked_value, self.position), (400, 400))
+        self.scanner.settings.set.assert_not_called()
+
+    def test_focus_check_uses_full_backlash_approach(self):
+        self.peak = 410
+        self.check()
+        for call in self.scanner._move_focus.call_args_list:
+            self.assertNotIn('approach', call.kwargs)  # default full backlash approach (30)
+
     def test_a_card_moved_during_the_check_changes_nothing(self):
         s = self.scanner
         moved = mock.Mock(side_effect=lambda position, **kw: (setattr(self, 'position', position), setattr(s, 'disturbed_during_focus', True)))

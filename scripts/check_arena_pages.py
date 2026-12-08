@@ -86,7 +86,7 @@ def main():
         b.js("document.querySelector('#collection-kind [data-collection=arena]').click()")
         b.settle(4)
         hidden = b.js("""['#inventory-list .row-check', '#inventory-list .btn-edit', '#inventory-list .btn-delete', '#inventory-list .btn-trade',
-                         '#select-all-label', '#import-button', '#filter-location', '#filter-tag', '#filter-spare-label', '.tab[data-tab=trades]']
+                         '#select-all-label', '#import-button', '#filter-location', '#filter-tags', '#filter-spare-label', '.tab[data-tab=trades]']
                          .filter(s => getComputedStyle(document.querySelector(s)).display !== 'none')""")
         check('Arena: nothing to tick, edit, delete, trade or import as paper', hidden == [], str(hidden))
         # Everything a person could still reach: the handlers themselves, called as the page calls them
