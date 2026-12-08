@@ -505,6 +505,14 @@ class TheStripParse(unittest.TestCase):
         self.assertEqual(card_ocr.parse_strip([line('Illus. Somebody', 5)]), ('', ''))
         self.assertEqual(card_ocr.parse_strip([line('U 0172', 5)]), ('172', ''))
 
+    def test_mixed_case_and_concatenated_artist_set_lines_parse(self):
+        from card_scanner.core import card_ocr
+        self.assertEqual(card_ocr.parse_strip([line('C 0010', 5), line('FRa·En Baan Stls', 40)]), ('10', 'fra'))
+        self.assertEqual(card_ocr.parse_strip([line('C 0023', 5), line('FRAENMANUIL CASTAÑÓN', 40)]), ('23', 'fra'))
+        lines = [title('Graft Surgeon', 70, 260), line('C 0010', 920), line('FRa·En Baan Stls', 955)]
+        parsed = card_ocr.parse_magic(lines, 1000, 1000)
+        self.assertEqual((parsed['set_code'], parsed['foil']), ('FRA', 'non-foil'))
+
     def test_letter_suffix_and_zero_collector_number_are_preserved(self):
         from card_scanner.core import card_ocr
         # Trailing lowercase 'l' / 'o' suffixes must not be translated as digits '1' / '0'

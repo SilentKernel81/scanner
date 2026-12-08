@@ -35,6 +35,9 @@ READER = 'light-ocr'
 
 # Language codes printed after the set code ("HOB • EN")
 LANGUAGES = 'EN|DE|FR|IT|ES|SP|PT|JP|JA|KO|KR|RU|CS|CT|ZHS|ZHT|PH'
+# OCR occasionally reads small-caps letters in mixed case ("FRa·En", "FRA-En"): first letter stays uppercase
+# so normal English rules/flavor text ("often", "blade", "When") never matches
+LANGUAGES_MIXED = 'E[Nn]|D[Ee]|F[Rr]|I[Tt]|E[Ss]|S[Pp]|P[Tt]|J[Pp]|J[Aa]|K[Oo]|K[Rr]|R[Uu]|C[Ss]|C[Tt]|Z[Hh][SsTt]|P[Hh]'
 # "U 0172", "M0128", "M.0010", "P 0003 Play Promo": rarity letter, then 3-4 digits (which
 # OCR may read as letters: "O172"), or four digits alone when the letter was missed. Nothing
 # looser: a loyalty/mana read as "202米" above the collector line once matched another
@@ -43,8 +46,13 @@ MAGIC_NUMBER = re.compile(r'(?:[A-Z][. ]?\s*([0-9OoDBIlSZ]{3,4}[a-z]?)|([0-9OoDB
 # Older cards: "123/281 U" - the set total has three digits, which a "4/4 Creature" reminder
 # on a transforming card has not
 MAGIC_NUMBER_OF_TOTAL = re.compile(r'(\d{1,3})\s*/\s*\d{3}(?!\d)')
-# "HOB·EN", "HOB★EN", "SPM *EN", "HOBEN", "SPM·ENLADRAWS" (artist name run into the line)
-MAGIC_SET = re.compile(rf'([A-Z0-9]{{3,4}})\s*(?:([^A-Za-z0-9\s])\s*(?:{LANGUAGES})|(?:{LANGUAGES})\b)')
+# "HOB·EN", "HOB★EN", "FRa·En", "SPM *EN", "HOBEN", "SPM·ENLADRAWS", "FRAENMANUIL CASTAÑÓN" (artist name run into the line)
+MAGIC_SET = re.compile(
+    rf'([A-Z0-9]{{2}}[A-Za-z0-9]{{1,2}})\s*(?:'
+    rf'([^A-Za-z0-9\s])\s*(?:{LANGUAGES_MIXED})'
+    rf'|(?:(?:{LANGUAGES_MIXED})\b|(?:{LANGUAGES})(?=[A-Z]{{2}}))'
+    rf')'
+)
 DIGIT_LOOKALIKES = str.maketrans('OoDBIlSZ', '00081152')
 
 
@@ -100,7 +108,7 @@ def _parse_bottom_lines(lines):
         if not set_code:
             match = MAGIC_SET.match(text)
             if match:
-                set_code = match.group(1)
+                set_code = match.group(1).upper()
                 marker = match.group(2) or ''
                 # Only a marker that was read counts: a missed one says nothing (measured:
                 # no symbol was read on 52 foils and 3 regular cards)
