@@ -178,6 +178,7 @@ let selected = new Set();   // entry ids
 let lastPicked = null;      // the entry ticked or unticked last: a shift-click reaches from it to the clicked one
 let savedFilters = recallFilters();   // until the first load has filled the lists to choose from
 let filterColors = new Set(savedFilters.colors);
+let filterColorMode = savedFilters.colorsMode === 'or' ? 'or' : 'and';
 let inventoryView = recall('collectionView', 'list');
 
 function recallFilters() {
@@ -185,12 +186,13 @@ function recallFilters() {
     let saved = {};
     const params = new URLSearchParams(window.location.search);
     const multiParams = Object.values(MULTI_FILTERS).flatMap(field => [field.param, field.param + '_not']);
-    if ([...Object.values(FILTER_PARAMS), 'tag', 'colors', ...multiParams].some(name => params.has(name))) {
+    if ([...Object.values(FILTER_PARAMS), 'tag', 'colors', 'colors_mode', ...multiParams].some(name => params.has(name))) {
         [...FILTER_FIELDS, ...FILTER_TICKS].forEach(id => {
             const value = params.get(FILTER_PARAMS[id]);
             if (value) saved[id] = FILTER_TICKS.includes(id) ? true : value;
         });
         saved.colors = [...(params.get('colors') || '').toUpperCase()];
+        saved.colorsMode = params.get('colors_mode') === 'or' ? 'or' : 'and';
         Object.entries(MULTI_FILTERS).forEach(([id, field]) => {
             const raw = params.get(field.param);
             if (raw) { saved[id] = raw.split('|').filter(Boolean); saved[id + '-not'] = params.get(field.param + '_not') === '1'; }
@@ -201,7 +203,11 @@ function recallFilters() {
     } else {
         try { saved = JSON.parse(recall('collectionFilters', '{}')) || {}; } catch (e) { /* not ours */ }
     }
-    saved = {...saved, colors: Array.isArray(saved.colors) ? saved.colors.filter(color => COLORS.some(([key]) => key === color)) : []};
+    saved = {
+        ...saved,
+        colors: Array.isArray(saved.colors) ? saved.colors.filter(color => COLORS.some(([key]) => key === color)) : [],
+        colorsMode: saved.colorsMode === 'or' ? 'or' : 'and',
+    };
     // One value as an older version kept it (text) is a list of one; the tags of the first
     // version of the Tags dropdown were kept as `tags` or `filter-tag`
     if (saved.tags && !saved['filter-tags']) saved['filter-tags'] = saved.tags;
@@ -216,6 +222,7 @@ function recallFilters() {
 
 function saveFilters() {
     const state = {colors: [...filterColors]};
+    if (filterColorMode === 'or') state.colorsMode = 'or';
     FILTER_FIELDS.forEach(id => { if ($(id).value) state[id] = $(id).value; });
     Object.entries(multi).forEach(([id, filter]) => {
         if (!filter.values.size) return;
@@ -227,7 +234,10 @@ function saveFilters() {
     // The address says the same (the #settings part stays)
     const params = new URLSearchParams();
     [...FILTER_FIELDS, ...FILTER_TICKS].forEach(id => { if (state[id]) params.set(FILTER_PARAMS[id], state[id] === true ? '1' : state[id]); });
-    if (state.colors.length) params.set('colors', state.colors.join(''));
+    if (state.colors.length) {
+        params.set('colors', state.colors.join(''));
+        if (filterColorMode === 'or') params.set('colors_mode', 'or');
+    }
     Object.entries(MULTI_FILTERS).forEach(([id, field]) => {
         if (!state[id]) return;
         params.set(field.param, state[id].join('|'));        // a set's name can have a comma, not a bar
@@ -418,7 +428,14 @@ function fillFilterOptions() {
     // Color chips only where the card data has color identities (Magic)
     $('filter-free-label').hidden = !gameInfo.deck_formats.length;
     const hasColors = inventory.some(card => identityOf(card));
+    $('filter-color-group').hidden = !hasColors;
     $('filter-colors').innerHTML = hasColors ? colorChipsHtml(filterColors) : '';
+    updateColorModeState();
+}
+
+function updateColorModeState() {
+    markSwitch('filter-color-mode', 'mode', filterColorMode);
+    $('filter-color-mode').classList.toggle('is-muted', filterColors.size < 2 && filterColorMode === 'and');
 }
 
 
@@ -507,7 +524,8 @@ function activeFilters() {
                     clear: () => { $('filter-text').value = ''; $('filter-text-not').checked = false; }});
     }
     if (filterColors.size) {
-        chips.push({text: `Colors: ${[...filterColors].join(' ')}`, clear: () => { filterColors.clear(); fillFilterOptions(); }});
+        const sep = filterColorMode === 'or' ? ' or ' : ' & ';
+        chips.push({text: `Colors: ${[...filterColors].join(sep)}`, clear: () => { filterColors.clear(); fillFilterOptions(); }});
     }
     const digitalView = inArena();   // (the tags and locations are not in the Arena view)
     Object.entries(MULTI_FILTERS).forEach(([id, field]) => {
@@ -586,9 +604,13 @@ function makeFilterTest() {
         if (!isNaN(min) && card.price < min) return false;
         if (!isNaN(max) && card.price > max) return false;
         if (filterColors.size) {
-            // Every chosen color must be in the card's identity; C = colorless
+            // AND: card has every chosen color (C = colorless); OR: card has any chosen color
             const identity = identityOf(card) || [];
-            if (filterColors.has('C') ? identity.length > 0 : ![...filterColors].every(color => identity.includes(color))) return false;
+            const matchesColor = color => color === 'C' ? identity.length === 0 : identity.includes(color);
+            const matched = filterColorMode === 'or'
+                ? [...filterColors].some(matchesColor)
+                : [...filterColors].every(matchesColor);
+            if (!matched) return false;
         }
         return true;
     };
@@ -2362,7 +2384,16 @@ function bindInventoryEvents() {
     // Filters
     ['filter-added', 'filter-free', 'filter-text-not'].forEach(id => $(id).addEventListener('change', filtersChanged));
     ['filter-text', 'filter-price-min', 'filter-price-max'].forEach(id => $(id).addEventListener('input', debounce(filtersChanged, 150)));
-    bindColorChips('filter-colors', filterColors, filtersChanged);
+    bindColorChips('filter-colors', filterColors, () => {
+        updateColorModeState();
+        filtersChanged();
+    });
+    bindSwitch('filter-color-mode', button => {
+        filterColorMode = button.dataset.mode === 'or' ? 'or' : 'and';
+        updateColorModeState();
+        if (filterColors.size) filtersChanged();
+        else saveFilters();
+    });
     // The dropdowns with ticks: a tick adds or removes that value, the Not tick turns them around,
     // a Find box narrows the long lists; a click anywhere else closes an open one
     Object.keys(MULTI_FILTERS).forEach(id => {
@@ -2397,6 +2428,7 @@ function bindInventoryEvents() {
         $('filter-free').checked = false;
         $('filter-text-not').checked = false;
         filterColors.clear();
+        filterColorMode = 'and';
         Object.values(multi).forEach(filter => { filter.values.clear(); filter.not = false; });
         fillFilterOptions();
         filtersChanged();
