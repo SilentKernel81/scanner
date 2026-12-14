@@ -478,6 +478,13 @@ function renderLastAddedCard(added) {
     const matchingRecent = recentScans.find(c => (added.id && c.id === added.id) || (c.name === added.name && String(c.number || '') === String(added.number || '')));
     const captureUrl = matchingRecent && matchingRecent.captures && matchingRecent.captures.length ? matchingRecent.captures[0].url : '';
     const thumbSrc = added.image_uri || captureUrl;
+    const backSrc = added.back_image_uri || (matchingRecent && matchingRecent.details && matchingRecent.details.back_image_uri) || '';
+    const artHtml = thumbSrc && backSrc
+        ? `<div class="last-added-faces">
+               <img class="last-added-img" src="${escapeHtml(thumbSrc)}" alt="${escapeHtml(added.name)} (front)">
+               <img class="last-added-img" src="${escapeHtml(backSrc)}" alt="${escapeHtml(added.name)} (back)">
+           </div>`
+        : (thumbSrc ? `<img class="last-added-img" src="${escapeHtml(thumbSrc)}" alt="${escapeHtml(added.name)}">` : '');
     const price = Number(added.price || (matchingRecent && matchingRecent.price) || 0);
     const finishClass = added.finish_key && added.finish_key !== defaultFinish() ? added.finish_key : '';
     const sendReviewBtn = matchingRecent && captureUrl
@@ -485,7 +492,7 @@ function renderLastAddedCard(added) {
         : '';
     setCardPanel(`
         <div class="last-added-card">
-            ${thumbSrc ? `<img class="last-added-img" src="${escapeHtml(thumbSrc)}" alt="${escapeHtml(added.name)}">` : ''}
+            ${artHtml}
             <div class="last-added-body">
                 <div class="last-added-badge">✓ Added to scanned cards</div>
                 <div class="last-added-name">${added.quantity > 1 ? `${added.quantity}× ` : ''}${escapeHtml(added.name)}</div>
@@ -742,10 +749,18 @@ function displayCard(card) {
         </div>
     `;
 
+    const hasBack = Boolean(card.image_uri && card.back_image_uri);
+    const cardImagesHtml = hasBack
+        ? `<div class="card-faces">
+               <img src="${escapeHtml(card.image_uri)}" alt="${escapeHtml(card.name)} (front)" class="card-image">
+               <img src="${escapeHtml(card.back_image_uri)}" alt="${escapeHtml(card.name)} (back)" class="card-image">
+           </div>`
+        : (card.image_uri ? `<img src="${escapeHtml(card.image_uri)}" alt="${escapeHtml(card.name)}" class="card-image">` : '');
+
     setCardPanel(`
         ${backBar}
-        <div class="card-summary">
-            ${card.image_uri ? `<img src="${escapeHtml(card.image_uri)}" alt="${escapeHtml(card.name)}" class="card-image">` : ''}
+        <div class="card-summary${hasBack ? ' is-double-faced' : ''}">
+            ${cardImagesHtml}
             <div class="card-facts">
                 <div class="card-title">${escapeHtml(card.name)}</div>
                 <div class="card-meta card-meta-row">

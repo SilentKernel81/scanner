@@ -1286,12 +1286,29 @@ input[type="radio"] {
     margin-bottom: 16px;
 }
 
+.card-summary.is-double-faced {
+    flex-direction: column;
+}
+
+.card-faces {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    width: 100%;
+}
+
 .card-image {
     width: 42%;
     max-width: 200px;
     align-self: flex-start;
     border-radius: 10px;
     box-shadow: var(--shadow);
+}
+
+.card-faces .card-image,
+.main-content.is-reviewing .card-faces .card-image {
+    width: 100%;
+    max-width: none;
 }
 
 .card-facts {
@@ -3189,6 +3206,12 @@ input[type="radio"] {
     border-left: 3px solid var(--success);
     border-radius: var(--radius);
     background: var(--surface-2);
+}
+
+.last-added-faces {
+    display: flex;
+    gap: 6px;
+    flex-shrink: 0;
 }
 
 .last-added-img {

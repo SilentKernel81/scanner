@@ -161,6 +161,7 @@ function loadEditPrintings(rowId) {
     select.innerHTML = '';
     originalPrinting = '';
     editPrintings = [];
+    editPrintingBack = false;
     showEditPrintingImage();  // no picture left over from the card edited before
     fetch(`/api/inventory/${rowId}/printings${areaQuery()}`)
         .then(response => response.json())
@@ -186,13 +187,33 @@ function loadEditPrintings(rowId) {
         .catch(() => {});  // the dialog works without the list
 }
 
-function showEditPrintingImage() {
-    // The picture of the printing chosen, beside the scan
+let editPrintingBack = false;
+
+function showEditPrintingImage(resetFace = true) {
+    // The picture of the printing chosen, beside the scan (click to flip double-faced cards)
+    if (resetFace) editPrintingBack = false;
     const printing = editPrintings.find(item => item.id === document.getElementById('edit-printing').value);
     const figure = document.getElementById('edit-printing-figure');
     figure.hidden = !(printing && printing.image_uri);
     const image = document.getElementById('edit-printing-image');
-    if (figure.hidden) image.removeAttribute('src'); else image.src = printing.image_uri;
+    const caption = document.getElementById('edit-printing-caption');
+    const hasBack = Boolean(printing && printing.back_image_uri);
+    if (figure.hidden) {
+        image.removeAttribute('src');
+        image.classList.remove('is-clickable');
+        if (caption) caption.textContent = 'This printing';
+    } else {
+        image.src = hasBack && editPrintingBack ? printing.back_image_uri : printing.image_uri;
+        image.classList.toggle('is-clickable', hasBack);
+        if (caption) caption.textContent = hasBack ? (editPrintingBack ? 'Back face - click to flip' : 'Front face - click to flip') : 'This printing';
+    }
+}
+
+function flipEditPrintingImage() {
+    const printing = editPrintings.find(item => item.id === document.getElementById('edit-printing').value);
+    if (!printing || !printing.back_image_uri) return;
+    editPrintingBack = !editPrintingBack;
+    showEditPrintingImage(false);
 }
 
 function showEditScan() {

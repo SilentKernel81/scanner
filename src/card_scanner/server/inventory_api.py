@@ -11,13 +11,13 @@ from flask import Response, jsonify, request
 import io
 
 from card_scanner.config import Config
-from card_scanner.core import frames
+from card_scanner.core import frames, prices
 from card_scanner.core.database import search_key
 from card_scanner.server.card_data import adopt_card_names
 from card_scanner import games
 
 from card_scanner.server.state import (
-    app, app_settings, arena_inventory, deck_store, inventory, maintenance_barrier, review, scan_inventory, socketio,
+    app, app_settings, arena_inventory, database, deck_store, inventory, maintenance_barrier, review, scan_inventory, socketio,
     stations, trade_store,
 )
 from card_scanner.server.logs import logger
@@ -110,9 +110,11 @@ def get_inventory():
             placed = copies_by_location(cards)
             # The open trades that hold copies of each entry (the collection only)
             in_trades = trade_store.by_entry(game.id) if inventory_area() is inventory else {}
-            # What Card Kingdom would pay for one copy (the collection only; None: no offer). Read now from the shops'
-            # table, never stored with the entry, and not withheld during a change of price source: it is not the value
-            buylist = game.buylist_prices(cards) if inventory_area() is inventory else {}
+            # What Card Kingdom would pay for one copy (the collection only, and only when Card Kingdom is the chosen
+            # price source; None: no offer). Read now from the shops' table, never stored with the entry
+            show_buylist = (inventory_area() is inventory
+                            and getattr(database, 'price_source', None) == prices.BUYLIST['source'])
+            buylist = game.buylist_prices(cards) if show_buylist else {}
             for card in cards:
                 card['details'] = details.get(card['card_id'], {})
                 card['buylist'] = buylist.get(card['id'])
@@ -290,6 +292,7 @@ def inventory_entry_printings(row_id):
         {'id': card['id'], 'set': card['set'], 'set_code': card['set_code'], 'number': card['number'],
          'price': card['price'], 'price_foil': card['price_foil'], 'price_etched': card.get('price_etched') or 0.0,
          'image_uri': card.get('image_uri'),
+         'back_image_uri': card.get('back_image_uri') or '',
          'current': same_printing(entry, card)}
         for card in printings]})
 

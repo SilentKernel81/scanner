@@ -41,7 +41,7 @@ SOURCES = {
 # What a shop would PAY for a copy (phase 4 of the plan): Card Kingdom's buylist, kept in the shops' table by each price
 # update (core/shop_prices.py) - regular, foil, etched. Never a price source: it is not what a card is worth but what one
 # shop offers for it, shown beside the value (Game.buylist_prices), always in its own currency
-BUYLIST = {'label': 'Card Kingdom', 'currency': 'USD', 'symbol': '$',
+BUYLIST = {'label': 'Card Kingdom', 'source': 'cardkingdom_usd', 'currency': 'USD', 'symbol': '$',
            'columns': ('cardkingdom_buy', 'cardkingdom_buy_foil', 'cardkingdom_buy_etched')}
 
 

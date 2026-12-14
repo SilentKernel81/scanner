@@ -9,8 +9,8 @@
     {# Socket.IO's client, served from here and not from its CDN: the pages work on a network
        without the internet. The version is in the file's name, so a new one needs no ?v= #}
     <script src="{{ url_for('static', filename='js/vendor/socket.io-4.5.4.min.js') }}"></script>
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=65">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/collection.css') }}?v=39">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=72">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/collection.css') }}?v=42">
 </head>
 <body>
     {% include '_icons.html' %}
@@ -61,9 +61,8 @@
                     <select id="filter-added" class="select" title="When the cards were added to the collection"></select>
                 </div>
                 <div class="filter-row filter-chips" id="filter-chips" hidden></div>
-                <div class="filter-row">
+                <div class="filter-row filter-toolbar">
                     <label class="chip-toggle" id="select-all-label" title="Select every card the filters show, to move, tag or delete them together. For a few in a row: tick the first, then hold Shift and tick the last"><input type="checkbox" id="select-all"><span>Select all</span></label>
-                    <span class="summary" id="inventory-summary"></span>
                     <span class="spacer"></span>
                     <select id="inventory-sort" class="select" title="Sort">
                         <option value="added">Last added to the collection</option>
@@ -85,6 +84,21 @@
                     <select id="export-select" class="select" title="Download your collection as a file for another site or app - with cards ticked or the list filtered, it asks which of them"></select>
                     <button class="btn btn-small" id="import-button" onclick="document.getElementById('import-file-input').click()">Import</button>
                     <input type="file" id="import-file-input" accept=".csv" style="display: none;">
+                </div>
+                <div class="filter-row inventory-summary-row">
+                    <span class="summary" id="inventory-summary"></span>
+                    <select id="sell-rate" class="select sell-rate-select" title="Store sell / trade-in percentage (applied to totals)">
+                        <option value="0">Sell %: Off</option>
+                        <option value="50">50%</option>
+                        <option value="55">55%</option>
+                        <option value="60">60%</option>
+                        <option value="65">65%</option>
+                        <option value="70" selected>70%</option>
+                        <option value="75">75%</option>
+                        <option value="80">80%</option>
+                        <option value="85">85%</option>
+                        <option value="90">90%</option>
+                    </select>
                 </div>
             </div>
 
@@ -292,12 +306,15 @@
     </div>
 
     <!-- Card image beside the row under the mouse -->
-    <img id="card-preview" class="card-preview" alt="" hidden>
+    <div id="card-preview" class="card-preview" hidden>
+        <img class="card-preview-front" alt="">
+        <img class="card-preview-back" alt="" hidden>
+    </div>
 
     {% include '_dialogs.html' %}
 
-    <script src="{{ url_for('static', filename='js/common.js') }}?v=32"></script>
-    <script src="{{ url_for('static', filename='js/library.js') }}?v=9"></script>
-    <script src="{{ url_for('static', filename='js/collection.js') }}?v=91"></script>
+    <script src="{{ url_for('static', filename='js/common.js') }}?v=33"></script>
+    <script src="{{ url_for('static', filename='js/library.js') }}?v=10"></script>
+    <script src="{{ url_for('static', filename='js/collection.js') }}?v=94"></script>
 </body>
 </html>

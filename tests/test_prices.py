@@ -640,3 +640,42 @@ class TheBuylist(CardData):
         self.cards.replace_shop_prices(self.ROWS, '2026-10-24')
         self.cards.set_price_source('scryfall_eur')
         self.assertEqual(self.game.buylist_prices([self.entry(1, 'id-2', 'foil')]), {1: 1.80})
+
+    def test_inventory_route_shows_buylist_only_when_cardkingdom_is_selected(self):
+        from unittest import mock
+        from card_scanner import games
+        from card_scanner.core.decks import DeckManager
+        from card_scanner.core.trades import Trades
+        from card_scanner.server import inventory_api, state  # noqa: F401 - registers /api/inventory
+
+        self.cards.replace_shop_prices(self.ROWS, '2026-10-24')
+        decks = DeckManager(self.tmp / 'decks.db')
+        trades = Trades(self.collection)
+        self.addCleanup(decks.conn.close)
+
+        card = self.cards.get_card_by_id('id-2')
+        self.collection.add_card(self.game.inventory_fields(card, 'regular'), 'mtg', 'regular', 'Near Mint', 1, quiet=True)
+
+        old = {k: getattr(state.services, k) for k in ('database', 'inventory', 'deck_store', 'trade_store')}
+        try:
+            state.services.database = self.cards
+            state.services.inventory = self.collection
+            state.services.deck_store = decks
+            state.services.trade_store = trades
+            client = state.app.test_client()
+            with mock.patch.object(games, 'active', return_value=self.game):
+                # TCGplayer selected: Card Kingdom buylist is not shown
+                self.cards.set_price_source('scryfall_usd')
+                data = client.get('/api/inventory').get_json()
+                self.assertIsNone(data['buylist_date'])
+                self.assertIsNone(data['cards'][0]['buylist'])
+
+                # Card Kingdom selected: Card Kingdom buylist is shown
+                self.cards.set_price_source('cardkingdom_usd')
+                data = client.get('/api/inventory').get_json()
+                self.assertEqual(data['buylist_date'], '2026-10-24')
+                self.assertEqual(data['cards'][0]['buylist'], 0.60)
+                self.assertTrue(data['cards'][0]['buylist_as_listed'])
+        finally:
+            for k, v in old.items():
+                setattr(state.services, k, v)

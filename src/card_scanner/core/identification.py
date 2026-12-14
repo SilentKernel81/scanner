@@ -32,7 +32,7 @@ from card_scanner import games
 from card_scanner.core import foil_marker, prompts
 from card_scanner.core.card_identifier import CardIdentifier
 from card_scanner.core.card_ocr import CardOcr
-from card_scanner.core.printing_check import EVIDENCE_READER, PICTURE_READER, marker_on_line, name_only_partly_read, ocr_facts, printing_named_by_line, prints_a_marker
+from card_scanner.core.printing_check import EVIDENCE_READER, PICTURE_READER, is_back_face_read, marker_on_line, name_only_partly_read, ocr_facts, printing_named_by_line, prints_a_marker
 from card_scanner.core.reading.decide import confirm_by_ocr
 from card_scanner.core.reading import capture as reading_capture, record as reading_record
 from card_scanner.config import Config
@@ -448,12 +448,21 @@ class Identification:
             reading_record.refuse(reading_record.OCR_DID_NOT_CONFIRM, ocr_name=read.get('name') if read else None, ocr_line=line or None)
         return agrees
 
+    def _has_back_face(self, printing_id):
+        """Whether the loaded image index has a back-face fingerprint for `printing_id`"""
+        has_back = getattr(self.evidence, 'has_back', None)
+        return bool(callable(has_back) and has_back(printing_id))
+
     def _contradicted_by_picture(self, image, foil_image, ocr_info, ocr_card):
         """
         reading.mode 'evidence': whether the picture clearly looks like another printing of the card the OCR read (printing_check.contradicts: the Secret
         Lair case, 6 of 10,568 correctly read cards). Fails open to the OCR: no printing check, no index, a failure - the OCR's read stands.
         """
         if self.reading_mode != EVIDENCE or self.evidence is None or not ocr_card or not ocr_card.get('id'):
+            return False
+        if is_back_face_read(ocr_info.get('name'), ocr_card) and not self._has_back_face(ocr_card['id']):
+            # The camera is showing the back face of a double-faced card and the index only has its front face:
+            # comparing the back-face photo to the front-face fingerprint would falsely discard a valid collector line
             return False
         picture = foil_image if foil_image is not None else image
         try:
@@ -485,6 +494,9 @@ class Identification:
             found = games.active().identify(card_info['name'], card_info.get('collector_number'), card_info.get('set_code'))
             if not found or not found.get('id'):
                 reading_record.note('ai', verdict='not_found')
+                return card_info
+            if is_back_face_read(card_info.get('name'), found) and not self._has_back_face(found['id']):
+                reading_record.note('ai', verdict='back_face_unindexed')
                 return card_info
             verdict = self.evidence.verdict_of(image, found['id'])
             reading_record.note('ai', verdict=verdict)
