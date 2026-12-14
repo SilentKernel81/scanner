@@ -128,6 +128,11 @@ class CardScanner:
         self.frame_lock = threading.Lock()
         self.capture_thread = None
         self.running = False
+        # When False (no browser watching the live view) and auto-capture / focus work are off,
+        # _capture_frames() drains the camera without decoding JPEGs or running detection.
+        # Defaults to True so standalone CardScanner callers and tests keep full frame processing.
+        self.preview_wanted = True
+        self._wake_until = 0.0
         self.object_detector = ObjectDetector(allow_landscape=Config.DETECTION_ALLOW_LANDSCAPE,
                                               neural=corner_net.load(Config.DETECTION_NEURAL))
 
@@ -1423,6 +1428,33 @@ class CardScanner:
                  + (f" (crop at {left},{top})" if Config.CAMERA_CROP else "") + f", {focus}")
         self.log("Picamera initialized")
 
+    def wake(self, seconds=2.0):
+        """Temporarily wake an idle capture loop (e.g. for a manual capture or setup snapshot)."""
+        self._wake_until = max(getattr(self, '_wake_until', 0.0), time.time() + seconds)
+
+    def wake_for_frame(self, timeout=0.5, seconds=2.0):
+        """Wake the capture loop and wait briefly for one fresh decoded frame if currently idle."""
+        was_idle = self._is_idle()
+        self.wake(seconds)
+        if not was_idle or not getattr(self, 'running', False) or getattr(self, 'camera_error', None):
+            return
+        start_id = getattr(self, 'frame_id', 0)
+        deadline = time.monotonic() + timeout
+        while getattr(self, 'running', False) and not getattr(self, 'camera_error', None) and getattr(self, 'frame_id', 0) == start_id and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+    def _is_idle(self):
+        """True when nobody is watching the preview and no scanning, capture or focus work needs frames."""
+        return (
+            not getattr(self, 'preview_wanted', True)
+            and not getattr(self, 'auto_capture_enabled', False)
+            and not getattr(self, 'focus_sweep_running', False)
+            and not getattr(self, 'focus_probe_running', False)
+            and not getattr(self, 'capture_pending', False)
+            and getattr(self, 'current_frame', None) is not None
+            and time.time() >= getattr(self, '_wake_until', 0.0)
+        )
+
     def _capture_frames(self):
         """Continuously capture frames and perform object detection"""
         while self.running:
@@ -1437,6 +1469,24 @@ class CardScanner:
                 self._open_camera()
             if self.camera_error:
                 self._wait_for_camera()
+                continue
+            if self._is_idle():
+                # Keep the USB camera drained/alive without decoding JPEGs or running CornerNet/OpenCV
+                self.last_frame_time = None
+                try:
+                    if self.camera_type == 'usb':
+                        t0 = time.monotonic()
+                        if not self.camera.grab():
+                            self._read_failed()
+                            continue
+                        self.failed_reads = 0
+                        if time.monotonic() - t0 < 0.02:
+                            time.sleep(0.05)  # avoid busy-spinning if grab() does not block
+                    else:
+                        time.sleep(0.1)
+                except Exception as e:
+                    self.log(f"Error draining idle camera frame: {e}", level="error")
+                    time.sleep(0.1)
                 continue
             try:
                 raw = None
@@ -1770,6 +1820,7 @@ class CardScanner:
         The camera's whole picture, as it sends it: not cropped, not rotated (RGB, the half-size
         live frame when frames are decoded at half size) - for the setup page to draw a crop on.
         """
+        self.wake_for_frame(timeout=0.4)
         with self.frame_lock:
             whole = self.whole_frame
         return None if whole is None else whole.copy()
