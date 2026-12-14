@@ -190,17 +190,34 @@ let previewRow = null;   // the row whose card is shown large
 function showPreview(row) {
     const preview = $('card-preview');
     const image = row && row.dataset.image;
+    const backImage = (row && row.dataset.backImage) || '';
     if (!image) {
         preview.hidden = true;
         previewRow = null;
         return;
     }
+    const front = preview.querySelector('.card-preview-front') || preview;
+    const back = preview.querySelector('.card-preview-back');
     if (preview.dataset.image !== image) {
         // Without its old picture: a browser keeps showing that until the new one has loaded
         // (the box itself is there at once, card-shaped)
-        preview.removeAttribute('src');
-        preview.src = image;
+        front.removeAttribute('src');
+        front.src = image;
         preview.dataset.image = image;
+    }
+    if (back) {
+        if (backImage) {
+            if (preview.dataset.backImage !== backImage) {
+                back.removeAttribute('src');
+                back.src = backImage;
+                preview.dataset.backImage = backImage;
+            }
+            back.hidden = false;
+        } else {
+            back.hidden = true;
+            back.removeAttribute('src');
+            delete preview.dataset.backImage;
+        }
     }
     preview.hidden = false;
     previewRow = row;
@@ -212,15 +229,17 @@ function placePreview() {
     // the side that has room
     if (!previewRow) return;
     const preview = $('card-preview');
+    const back = preview.querySelector('.card-preview-back');
+    const width = back && !back.hidden ? 488 : 240;
     const height = 240 * 88 / 63;
     const rect = previewRow.getBoundingClientRect();
     // A line that spans most of the window (a card in the list of a preconstructed deck) has
     // no room on either side: the picture goes over the line's empty middle, clear of the
     // name at its left end and the note at its right
     const wide = rect.width > window.innerWidth / 2;
-    const left = wide ? rect.right - 250 - 150
-        : rect.right + 250 < window.innerWidth ? rect.right + 8 : rect.left - 248;
-    preview.style.left = `${Math.max(8, left)}px`;
+    const left = wide ? rect.right - width - 160
+        : rect.right + width + 10 < window.innerWidth ? rect.right + 8 : rect.left - width - 8;
+    preview.style.left = `${Math.max(8, Math.min(left, window.innerWidth - width - 8))}px`;
     preview.style.top = `${Math.max(8, Math.min(rect.top - 40, window.innerHeight - height - 8))}px`;
 }
 

@@ -129,7 +129,8 @@ def similarity(distance):
 class ImageIndex:
     """All the fingerprints in memory (~11 MB for the whole card database): `distances` of one to all of them in a few ms"""
 
-    def __init__(self, ids, hashes, built=None, embeds=None, embeds_complete=True):
+    def __init__(self, ids, hashes, built=None, embeds=None, embeds_complete=True,
+                 back_ids=None, back_hashes=None, back_embeds=None, back_embeds_complete=True):
         self.ids = ids                                             # Scryfall ids, in the order of the rows
         self.hashes = hashes                                       # (n, 96) uint8
         self.built = built
@@ -147,6 +148,36 @@ class ImageIndex:
                 self.embeds = np.ascontiguousarray(arr)
                 self._embed_inv_norms = visual_embed.row_inv_norms(self.embeds)
                 self._embeds_complete = bool(embeds_complete)
+        # Optional back-face fingerprints (and optional v2 embeddings) for double-faced cards, folded into
+        # distances() / embed_similarities() by taking the better-matching face per printing id
+        self.back_ids = []
+        self.back_hashes = np.zeros((0, HASH_BYTES), np.uint8)
+        self._back_row = {}
+        self._back_to_front = None
+        self._back_words = None
+        self.back_embeds = None
+        self._back_embed_inv_norms = None
+        self._back_embeds_complete = False
+        if back_ids and back_hashes is not None and len(back_ids) == len(back_hashes):
+            keep = []
+            seen_back = set()
+            for i, pid in enumerate(back_ids):
+                if pid in self._row and pid not in seen_back:
+                    seen_back.add(pid)
+                    keep.append(i)
+            if keep:
+                self.back_ids = [back_ids[i] for i in keep]
+                self.back_hashes = np.ascontiguousarray(np.asarray(back_hashes, dtype=np.uint8)[keep])
+                self._back_row = {pid: i for i, pid in enumerate(self.back_ids)}
+                self._back_to_front = np.array([self._row[pid] for pid in self.back_ids], dtype=np.int32)
+                self._back_words = self.back_hashes.view(np.uint64)
+                if back_embeds is not None:
+                    from card_scanner.core import visual_embed
+                    barr = np.asarray(back_embeds, dtype=np.int8)
+                    if barr.shape == (len(back_ids), visual_embed.DIMS):
+                        self.back_embeds = np.ascontiguousarray(barr[keep])
+                        self._back_embed_inv_norms = visual_embed.row_inv_norms(self.back_embeds)
+                        self._back_embeds_complete = bool(back_embeds_complete)
 
     @property
     def has_embeddings(self):
@@ -161,22 +192,40 @@ class ImageIndex:
         """The row of a printing, or None (a printing newer than the index)"""
         return self._row.get(printing_id)
 
+    def has_back(self, printing_id):
+        """Whether a double-faced printing's back face is indexed"""
+        return printing_id in self._back_row
+
     def distances(self, fingerprint):
-        """How many bits differ between a fingerprint (96 bytes) and each row: an int array"""
+        """How many bits differ between a fingerprint (96 bytes) and each row (minimum of front and back face): an int array"""
         if self._words is None:
             return np.zeros(0, np.int32)
         query = np.frombuffer(fingerprint, np.uint64)
         differing = np.bitwise_xor(self._words, query)
         if hasattr(np, 'bitwise_count'):
-            return np.bitwise_count(differing).sum(axis=1, dtype=np.int32)
-        return _POPCOUNT[differing.view(np.uint8)].sum(axis=1, dtype=np.int32)
+            result = np.bitwise_count(differing).sum(axis=1, dtype=np.int32)
+        else:
+            result = _POPCOUNT[differing.view(np.uint8)].sum(axis=1, dtype=np.int32)
+        if self._back_words is not None:
+            back_diff = np.bitwise_xor(self._back_words, query)
+            if hasattr(np, 'bitwise_count'):
+                back_dist = np.bitwise_count(back_diff).sum(axis=1, dtype=np.int32)
+            else:
+                back_dist = _POPCOUNT[back_diff.view(np.uint8)].sum(axis=1, dtype=np.int32)
+            result[self._back_to_front] = np.minimum(result[self._back_to_front], back_dist)
+        return result
 
     def embed_similarities(self, query):
-        """Cosine similarities (float32, (n,)) between the v2 sidecar and a float32 query embedding, or None without a sidecar."""
+        """Cosine similarities (float32, (n,)) between the v2 sidecar and a float32 query embedding (max of front and back), or None without a sidecar."""
         if not self.has_embeddings:
             return None
         from card_scanner.core import visual_embed
-        return visual_embed.cosine_similarities(self.embeds, self._embed_inv_norms, query)
+        sims = visual_embed.cosine_similarities(self.embeds, self._embed_inv_norms, query)
+        if self.back_embeds is not None and self._back_embeds_complete:
+            back_sims = visual_embed.cosine_similarities(self.back_embeds, self._back_embed_inv_norms, query)
+            sims = sims.copy()
+            sims[self._back_to_front] = np.maximum(sims[self._back_to_front], back_sims)
+        return sims
 
     @classmethod
     def load(cls, directory):
@@ -221,8 +270,43 @@ class ImageIndex:
                 embeds_complete = bool(sidecar.get('complete', True))
             except (OSError, ValueError, TypeError) as e:
                 logger.warning(f"Image index sidecar in {directory} is not usable ({e}) - continuing with colour hash alone")
+        back_ids = None
+        back_hashes = None
+        back_embeds = None
+        back_embeds_complete = True
+        backs = manifest.get('backs')
+        if isinstance(backs, dict) and len(ids) > 0:
+            try:
+                back_ids_name, back_hashes_name = backs.get('ids'), backs.get('hashes')
+                if (not isinstance(back_ids_name, str) or not isinstance(back_hashes_name, str)
+                        or Path(back_ids_name).name != back_ids_name or Path(back_hashes_name).name != back_hashes_name):
+                    raise ValueError("invalid back-face file name")
+                b_ids_bytes = (directory / back_ids_name).read_bytes()
+                b_hashes_bytes = (directory / back_hashes_name).read_bytes()
+                parsed_back_ids = b_ids_bytes.decode(errors='replace').split()
+                if (backs.get('count') != len(parsed_back_ids) or len(b_hashes_bytes) != len(parsed_back_ids) * HASH_BYTES
+                        or backs.get('ids_sha256') != hashlib.sha256(b_ids_bytes).hexdigest()
+                        or backs.get('hashes_sha256') != hashlib.sha256(b_hashes_bytes).hexdigest()):
+                    raise ValueError("back-face size or checksum mismatch")
+                back_ids = parsed_back_ids
+                back_hashes = np.frombuffer(b_hashes_bytes, np.uint8).reshape(-1, HASH_BYTES)
+                b_embed_name = backs.get('embeds')
+                if embeds is not None and isinstance(b_embed_name, str) and len(back_ids) > 0:
+                    from card_scanner.core import visual_embed
+                    if Path(b_embed_name).name != b_embed_name:
+                        raise ValueError("invalid back-face embedding file name")
+                    b_embeds_bytes = (directory / b_embed_name).read_bytes()
+                    if (len(b_embeds_bytes) != len(back_ids) * visual_embed.DIMS
+                            or backs.get('embeds_sha256') != hashlib.sha256(b_embeds_bytes).hexdigest()):
+                        raise ValueError("back-face embedding size or checksum mismatch")
+                    back_embeds = np.frombuffer(b_embeds_bytes, np.int8).reshape(-1, visual_embed.DIMS)
+                    back_embeds_complete = bool(backs.get('embeds_complete', True))
+            except (OSError, ValueError, TypeError) as e:
+                logger.warning(f"Image index back faces in {directory} are not usable ({e}) - continuing with front faces alone")
+                back_ids = back_hashes = back_embeds = None
         return cls(ids, np.frombuffer(hashes_bytes, np.uint8).reshape(-1, HASH_BYTES), manifest.get('built'),
-                   embeds=embeds, embeds_complete=embeds_complete)
+                   embeds=embeds, embeds_complete=embeds_complete,
+                   back_ids=back_ids, back_hashes=back_hashes, back_embeds=back_embeds, back_embeds_complete=back_embeds_complete)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -348,12 +432,13 @@ def _put(path, data):
 
 
 def _generation_of(name):
-    """The generation a folder's file belongs to ('hashes-<g>.bin', 'embeds-<g>.bin', 'ids-<g>.txt' -> g), or None for the manifest and anything else"""
-    match = re.fullmatch(r'(?:hashes-(.+)\.bin|embeds-(.+)\.bin|ids-(.+)\.txt)(?:\.tmp)?', name)
+    """The generation a folder's file belongs to ('[back_]hashes-<g>.bin', '[back_]embeds-<g>.bin', '[back_]ids-<g>.txt' -> g), or None for the manifest and anything else"""
+    match = re.fullmatch(r'(?:(?:back_)?hashes-(.+)\.bin|(?:back_)?embeds-(.+)\.bin|(?:back_)?ids-(.+)\.txt)(?:\.tmp)?', name)
     return (match.group(1) or match.group(2) or match.group(3)) if match else None
 
 
-def write(directory, ids, hashes, built=None, embeds=None, embeds_complete=True):
+def write(directory, ids, hashes, built=None, embeds=None, embeds_complete=True,
+          back_ids=None, back_hashes=None, back_embeds=None, back_embeds_complete=True):
     """
     Publishes an index as a new generation: its files first (each whole or not at all, nothing points at them yet), then the manifest
     - one rename, the only step that publishes. Whatever happens before that rename leaves the previous generation current and whole.
@@ -361,6 +446,7 @@ def write(directory, ids, hashes, built=None, embeds=None, embeds_complete=True)
     files of the older format (hashes.bin, ids.txt, meta.json). built: when the index was built, for one imported from elsewhere (default: now).
     embeds: optional v2 int8 embeddings aligned with `ids` (sequence of 128-byte items or (len(ids), 128) int8 ndarray).
     embeds_complete: False when writing a partial sidecar checkpoint so progress is preserved on disk for resume without activating live fusion.
+    back_ids / back_hashes / back_embeds: optional back-face fingerprints (and embeddings) for double-faced cards.
     """
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
@@ -376,6 +462,21 @@ def write(directory, ids, hashes, built=None, embeds=None, embeds_complete=True)
             embeds_bytes = b''.join(bytes(e) for e in embeds)
         if len(embeds_bytes) != len(ids) * visual_embed.DIMS:
             raise ValueError(f"Expected {len(ids) * visual_embed.DIMS} embedding bytes, got {len(embeds_bytes)}")
+    back_ids_bytes = back_hashes_bytes = back_embeds_bytes = None
+    backs_meta = None
+    if back_ids and back_hashes is not None and len(back_ids) > 0:
+        back_ids_bytes = ''.join(i + '\n' for i in back_ids).encode()
+        back_hashes_bytes = b''.join(bytes(h) for h in back_hashes)
+        if len(back_hashes_bytes) != len(back_ids) * HASH_BYTES:
+            raise ValueError(f"Expected {len(back_ids) * HASH_BYTES} back hash bytes, got {len(back_hashes_bytes)}")
+        if back_embeds is not None:
+            from card_scanner.core import visual_embed
+            if isinstance(back_embeds, np.ndarray):
+                back_embeds_bytes = np.ascontiguousarray(back_embeds, dtype=np.int8).tobytes()
+            else:
+                back_embeds_bytes = b''.join(bytes(e) for e in back_embeds)
+            if len(back_embeds_bytes) != len(back_ids) * visual_embed.DIMS:
+                raise ValueError(f"Expected {len(back_ids) * visual_embed.DIMS} back embedding bytes, got {len(back_embeds_bytes)}")
     with _publication(directory):        # from the lookup of the previous generation to the end of the clean-up: one writer at a time
         try:
             previous = json.loads((directory / MANIFEST).read_text()).get('generation')
@@ -390,11 +491,25 @@ def write(directory, ids, hashes, built=None, embeds=None, embeds_complete=True)
             _put(directory / embed_name, embeds_bytes)
             sidecar_meta = {'descriptor': visual_embed.DESCRIPTOR, 'dims': visual_embed.DIMS, 'embeds': embed_name,
                             'embeds_sha256': hashlib.sha256(embeds_bytes).hexdigest(), 'complete': bool(embeds_complete)}
+        if back_ids_bytes is not None:
+            b_ids_name, b_hashes_name = f'back_ids-{generation}.txt', f'back_hashes-{generation}.bin'
+            _put(directory / b_hashes_name, back_hashes_bytes)
+            _put(directory / b_ids_name, back_ids_bytes)
+            backs_meta = {'count': len(back_ids), 'ids': b_ids_name, 'hashes': b_hashes_name,
+                          'ids_sha256': hashlib.sha256(back_ids_bytes).hexdigest(),
+                          'hashes_sha256': hashlib.sha256(back_hashes_bytes).hexdigest()}
+            if back_embeds_bytes is not None:
+                b_embed_name = f'back_embeds-{generation}.bin'
+                _put(directory / b_embed_name, back_embeds_bytes)
+                backs_meta.update(embeds=b_embed_name, embeds_sha256=hashlib.sha256(back_embeds_bytes).hexdigest(),
+                                  embeds_complete=bool(back_embeds_complete))
         manifest = {'descriptor': DESCRIPTOR, 'count': len(ids), 'hash_bytes': HASH_BYTES, 'built': built or time.strftime('%Y-%m-%d %H:%M:%S'),
                     'generation': generation, 'hashes': f'hashes-{generation}.bin', 'ids': f'ids-{generation}.txt',
                     'hashes_sha256': hashlib.sha256(hashes_bytes).hexdigest(), 'ids_sha256': hashlib.sha256(ids_bytes).hexdigest()}
         if sidecar_meta is not None:
             manifest['sidecar'] = sidecar_meta
+        if backs_meta is not None:
+            manifest['backs'] = backs_meta
         _put(directory / MANIFEST, json.dumps(manifest, indent=1).encode())          # publishes
         keep = {generation, previous}
         for path in directory.iterdir():
@@ -475,7 +590,7 @@ def export_archive(directory, out):
             raise IndexFileError('This server has no complete picture index to download')
         manifest, ids_bytes, hashes_bytes = current
         # Keep exported archives strictly 3-file v1 compatible (Android + server-to-server transfer)
-        export_manifest = {k: v for k, v in manifest.items() if k != 'sidecar'}
+        export_manifest = {k: v for k, v in manifest.items() if k not in ('sidecar', 'backs')}
         with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as archive:
             archive.writestr(MANIFEST, json.dumps(export_manifest, indent=1))
             archive.writestr(export_manifest['ids'], ids_bytes)
@@ -591,7 +706,7 @@ class BuildResult(tuple):
 
 @_one_build_at_a_time
 def build(printings, directory, image_dir=None, fetch=True, workers=8, limit=None, log=print, progress=None, cancel=None,
-          embedder=None, rebuild_sidecar=False, frames=None):
+          embedder=None, rebuild_sidecar=False, frames=None, back_printings=None):
     """
     Builds (or completes) the index of a folder from a list of (Scryfall id, picture address). One build at a time per folder
     (BuildRunning for a second); writing the result is one more, short lock (`write`: two writers must not clean up each other's files).
@@ -601,7 +716,8 @@ def build(printings, directory, image_dir=None, fetch=True, workers=8, limit=Non
     rebuild_sidecar: when True with an embedder, also process printings that already have a hash but lack a v2 embedding.
     frames: optional {printing_id: frame} for pre-modern printings; when given, also extracts and publishes 32x24 shield patches
     (core/set_symbol.py) from the same decoded RGB images with no extra downloads.
-    image_dir: a folder of <id>.jpg pictures to take first (the experiment's cache has them all:
+    back_printings: optional sequence of (Scryfall id, back-face picture address) for double-faced cards.
+    image_dir: a folder of <id>.jpg (and <id>_back.jpg) pictures to take first (the experiment's cache has them all:
     no download); fetch: download what is missing from Scryfall - 8 requests at a time but never
     two started less than 0.1 s apart, one 429 / 403 is waited out, a refusal that goes on stops the
     run (what was done is written first: it resumes). limit: stop after this many new ones (a trial).
@@ -612,9 +728,12 @@ def build(printings, directory, image_dir=None, fetch=True, workers=8, limit=Non
     """
     existing = ImageIndex.load(directory)
     have = dict(zip(existing.ids, existing.hashes)) if existing else {}
+    have_back = dict(zip(existing.back_ids, existing.back_hashes)) if (existing and existing.back_ids) else {}
     # Load any existing non-zero embeddings (including from an incomplete backfill checkpoint) so work resumes
     have_embeds = ({printing: row for printing, row in zip(existing.ids, existing.embeds) if row.any()}
                    if (existing and existing.embeds is not None) else {})
+    have_back_embeds = ({printing: row for printing, row in zip(existing.back_ids, existing.back_embeds) if row.any()}
+                        if (existing and existing.back_embeds is not None) else {})
     have_shields = {}
     shields_added = False
     if frames:
@@ -623,12 +742,16 @@ def build(printings, directory, image_dir=None, fetch=True, workers=8, limit=Non
         if existing_shields is not None:
             have_shields = {pid: existing_shields.patches[i].copy() for i, pid in enumerate(existing_shields.ids)}
     if embedder is not None and rebuild_sidecar:
-        todo = [(printing, address) for printing, address in printings if printing not in have or printing not in have_embeds]
+        todo = [(printing, address, False) for printing, address in printings if printing not in have or printing not in have_embeds]
+        todo += [(printing, address, True) for printing, address in (back_printings or ())
+                 if printing not in have_back or printing not in have_back_embeds]
     else:
-        todo = [(printing, address) for printing, address in printings if printing not in have]
+        todo = [(printing, address, False) for printing, address in printings if printing not in have]
+        todo += [(printing, address, True) for printing, address in (back_printings or ()) if printing not in have_back]
     if limit:
         todo = todo[:limit]
-    log(f"{len(have)} printings already in the index, {len(todo)} to do"
+    log(f"{len(have)} printings" + (f" (+ {len(have_back)} back faces)" if have_back else "")
+        + f" already in the index, {len(todo)} to do"
         + (f" (v2 sidecar: {len(have_embeds)} embeddings)" if embedder is not None else ""))
     gate, next_start, stopped = threading.Lock(), [0.0], threading.Event()
     image_dir = Path(image_dir) if image_dir else None
@@ -701,10 +824,11 @@ def build(printings, directory, image_dir=None, fetch=True, workers=8, limit=Non
             except queue.Full:
                 session.close()
 
-    def picture(printing, address):
+    def picture(printing, address, is_back=False):
         """The picture's bytes: from the folder, else from Scryfall; None if there is none"""
-        if image_dir and (image_dir / f'{printing}.jpg').is_file():
-            return (image_dir / f'{printing}.jpg').read_bytes()
+        filename = f'{printing}_back.jpg' if is_back else f'{printing}.jpg'
+        if image_dir and (image_dir / filename).is_file():
+            return (image_dir / filename).read_bytes()
         if not fetch or not address:
             return None
         import requests            # only to download: a build from a folder of pictures needs no network
@@ -741,41 +865,56 @@ def build(printings, directory, image_dir=None, fetch=True, workers=8, limit=Non
             return answer.content if answer.ok else None
 
     def one(item):
-        printing, address, existing_hash = item
+        printing, address, is_back, existing_hash = item
         if stopped.is_set() or cancelled():
             stopped.set()                  # asked to stop: nothing more is fetched, and what is done is written below
-            return printing, None, None, None
+            return printing, is_back, None, None, None
         try:
-            data = picture(printing, address)
+            data = picture(printing, address, is_back=is_back)
         except Stopped:
-            return printing, None, None, None
+            return printing, is_back, None, None, None
         image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR) if data else None
         if image is None:
-            return printing, None, None, None
+            return printing, is_back, None, None, None
         rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
         fingerprint = existing_hash if existing_hash is not None else np.frombuffer(hash_card(rgb), np.uint8)
         embedding = embedder.embed_int8(rgb) if embedder is not None else None
         shield = None
-        if frames and printing not in have_shields:
+        if not is_back and frames and printing not in have_shields:
             frame = frames.get(printing)
             if frame:
                 from card_scanner.core import set_symbol
                 shield = set_symbol.extract_patch(rgb, frame)
-        return printing, fingerprint, embedding, shield
+        return printing, is_back, fingerprint, embedding, shield
 
-    def _ordered_embeds(ids, finished=False):
-        if not ids or not have_embeds:
+    def _ordered_embeds(ids, store=None, finished=False):
+        store = have_embeds if store is None else store
+        if not ids or not store:
             return None, False
         from card_scanner.core import visual_embed
         zero = bytes(visual_embed.DIMS)
-        covered = sum(1 for printing in ids if printing in have_embeds)
+        covered = sum(1 for printing in ids if printing in store)
         if covered == 0:
             return None, False
-        rows = [bytes(have_embeds[printing]) if printing in have_embeds else zero for printing in ids]
+        rows = [bytes(store[printing]) if printing in store else zero for printing in ids]
         # Complete when every row has an embedding, or a full (un-limited, un-cancelled) v2 run covered >= 99%
         # (tolerating the rare retired/missing Scryfall image without blocking activation forever)
         complete = (covered == len(ids)) or (finished and embedder is not None and not limit and covered >= 0.99 * len(ids))
         return rows, complete
+
+    back_order = list(back_printings) if back_printings is not None else [(pid, None) for pid in (existing.back_ids if existing else ())]
+
+    def _publish(finished=False):
+        ids, hashes = _in_order(printings, have)
+        front_set = set(ids)
+        b_ids, b_hashes = _in_order([(p, a) for p, a in back_order if p in front_set], have_back)
+        embeds, embeds_complete = _ordered_embeds(ids, have_embeds, finished=finished)
+        b_embeds, b_embeds_complete = (_ordered_embeds(b_ids, have_back_embeds, finished=finished)
+                                       if embeds is not None and b_ids else (None, False))
+        write(directory, ids, hashes, embeds=embeds, embeds_complete=embeds_complete,
+              back_ids=b_ids or None, back_hashes=b_hashes or None,
+              back_embeds=b_embeds, back_embeds_complete=b_embeds_complete)
+        return ids, b_ids, embeds, embeds_complete
 
     new = skipped = done = 0
     chunk_size = max(workers * 16, 64)
@@ -784,17 +923,20 @@ def build(printings, directory, image_dir=None, fetch=True, workers=8, limit=Non
         for start in range(0, len(todo), chunk_size):
             if stopped.is_set() or cancelled():
                 break
-            chunk = [(printing, address, have.get(printing)) for printing, address in todo[start:start + chunk_size]]
-            for printing, fingerprint, embedding, shield in pool.map(one, chunk):
+            chunk = [(printing, address, is_back, have_back.get(printing) if is_back else have.get(printing))
+                     for printing, address, is_back in todo[start:start + chunk_size]]
+            for printing, is_back, fingerprint, embedding, shield in pool.map(one, chunk):
                 done += 1
                 if fingerprint is None:
                     if not cancelled():      # one left undone on request is not "without a picture"
                         skipped += 1
                 else:
-                    was_new = printing not in have
-                    have[printing] = fingerprint
+                    store = have_back if is_back else have
+                    embed_store = have_back_embeds if is_back else have_embeds
+                    was_new = printing not in store
+                    store[printing] = fingerprint
                     if embedding is not None:
-                        have_embeds[printing] = embedding
+                        embed_store[printing] = embedding
                     if shield is not None:
                         have_shields[printing] = shield
                         shields_added = True
@@ -803,9 +945,7 @@ def build(printings, directory, image_dir=None, fetch=True, workers=8, limit=Non
                 if progress is not None:
                     progress(done, len(todo))
                 if done % 1000 == 0 and not stopped.is_set() and not cancelled():
-                    ckpt_ids, ckpt_hashes = _in_order(printings, have)
-                    ckpt_embeds, ckpt_complete = _ordered_embeds(ckpt_ids, finished=False)
-                    write(directory, ckpt_ids, ckpt_hashes, embeds=ckpt_embeds, embeds_complete=ckpt_complete)
+                    _publish(finished=False)
                     log(f"{done} of {len(todo)} done ({new} new, {skipped} without a picture)")
     finally:
         pool.shutdown(wait=True, cancel_futures=True)
@@ -814,10 +954,8 @@ def build(printings, directory, image_dir=None, fetch=True, workers=8, limit=Non
                 session.close()
             except Exception:
                 pass
-    ids, hashes = _in_order(printings, have)
     reason = 'cancelled' if cancelled() else 'refused' if stopped.is_set() else 'done'
-    embeds, embeds_complete = _ordered_embeds(ids, finished=(reason == 'done'))
-    write(directory, ids, hashes, embeds=embeds, embeds_complete=embeds_complete)
+    ids, b_ids, embeds, embeds_complete = _publish(finished=(reason == 'done'))
     if shields_added and have_shields:
         from card_scanner.core import set_symbol
         shield_ids = sorted(have_shields)
@@ -828,7 +966,8 @@ def build(printings, directory, image_dir=None, fetch=True, workers=8, limit=Non
         log("Scryfall kept refusing: stopped. What was done is written; run it again later, it resumes")
     sidecar_log = (" + v2 sidecar" if (embeds is not None and embeds_complete)
                    else " + partial v2 sidecar (resumable)" if embeds is not None else "")
-    log(f"Index written: {len(ids)} printings ({new} new, {skipped} left out for want of a picture){sidecar_log}")
+    back_log = f", {len(b_ids)} back faces" if b_ids else ""
+    log(f"Index written: {len(ids)} printings{back_log} ({new} new, {skipped} left out for want of a picture){sidecar_log}")
     result = BuildResult((len(ids), new, skipped))
     result.reason = reason
     return result
@@ -865,7 +1004,7 @@ def main(argv=None):
         db = CardDatabase()
         result = build(db.printing_images(), arguments.folder, arguments.images, not arguments.no_fetch,
                        limit=arguments.limit, embedder=embedder, rebuild_sidecar=rebuild_sidecar,
-                       frames=db.printing_frames())
+                       frames=db.printing_frames(), back_printings=db.printing_back_images())
     except BuildRunning as e:
         raise SystemExit(f"{e}. Wait for it to finish (or stop it), then run this again.")
     if result.reason == 'refused':

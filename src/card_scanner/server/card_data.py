@@ -74,20 +74,25 @@ def start_card_data_update(game, retry=False, on_done=None):
                     total = game.card_count()
                     data_update_notices.pop(game.id, None)
                     data_update_errors.pop(game.id, None)
-                    socketio.emit('database_update_complete', {'game': game.id, 'total_cards': total})
                     logger.info(f"{game.label} card data updated: {total} cards")
-                    finished(True, f"{total:,} cards")
                     reprice_collections(game)   # an entry without a price today keeps its own (unless a change of source is unfinished)
                     adopt_card_names()          # what is kept by a name the import changed takes the new one
                     extend_index_after_update()
+                    with _data_updates_lock:
+                        data_updates_running.discard(game.id)
+                    socketio.emit('database_update_complete', {'game': game.id, 'total_cards': total})
+                    finished(True, f"{total:,} cards")
                     return
                 except Exception as e:
                     logger.exception(f"Database update failed: {e}")
-                    socketio.emit('database_update_error', {'game': game.id, 'message': str(e)})
                     if not retry or game.card_count():
                         data_update_errors.pop(game.id, None)
+                        with _data_updates_lock:
+                            data_updates_running.discard(game.id)
+                        socketio.emit('database_update_error', {'game': game.id, 'message': str(e)})
                         finished(False, str(e))
                         return
+                    socketio.emit('database_update_error', {'game': game.id, 'message': str(e)})
                     pause = FIRST_DOWNLOAD_RETRIES[min(failures, len(FIRST_DOWNLOAD_RETRIES) - 1)]
                     failures += 1
                     data_update_errors[game.id] = f"{e} - trying again in {pause // 60} min"
@@ -595,8 +600,15 @@ def index_status():
     """
     printings = database.printing_images() if database else []
     pictured = [printing for printing, address in printings if address]
+    back_fn = getattr(database, 'printing_back_images', None) if database else None
+    back_pictured = {printing for printing, address in (back_fn() if callable(back_fn) else ()) if address}
     index = printing_check.index() if printing_check else None
-    indexed = sum(1 for printing in pictured if index is not None and index.row(printing) is not None)
+    has_back = getattr(index, 'has_back', None) if index is not None else None
+    indexed = sum(
+        1 for printing in pictured
+        if index is not None and index.row(printing) is not None
+        and (printing not in back_pictured or (callable(has_back) and has_back(printing)))
+    )
     with index_lock:
         state = dict(index_state)
     return {'printings': len(pictured), 'indexed': indexed, 'missing': len(pictured) - indexed, 'built': index.built if index is not None else None,
@@ -633,6 +645,10 @@ def start_index_update(on_done=None):
                 frames = database.printing_frames()
                 if frames:
                     extra['frames'] = frames
+            if hasattr(database, 'printing_back_images'):
+                back_printings = database.printing_back_images()
+                if back_printings:
+                    extra['back_printings'] = back_printings
             built = image_index.build(database.printing_images(), printing_check.index_folder, fetch=True, log=logger.info,
                                       progress=progress, cancel=index_cancel, **extra)
             kept, new, skipped = built

@@ -220,6 +220,8 @@ class Station:
     def on_disconnect(self, *_args):
         logger.warning("Connection to the server lost - scanning goes on, captures wait to be sent")
         self.preview_wanted = False
+        if self.scanner is not None:
+            self.scanner.preview_wanted = False
         with self.release_lock:
             self.connection += 1            # a hello still under way belongs to a connection that has ended (see hello)
             self.dropper_synced = False     # no card is released until the next hello (see dropper_synced)
@@ -254,6 +256,7 @@ class Station:
                                           lambda key, value: self.emit('setting', {'key': key, 'value': value}))
                 scanner = CardScanner(log_callback=self.send_log, settings=settings)
                 scanner.fast_scan_mode = True
+                scanner.preview_wanted = self.preview_wanted
                 scanner.auto_capture_callback = self.auto_captured
                 values = self._newer_only(answer.get('set') or {})
                 self.apply(scanner, values)
@@ -601,6 +604,8 @@ class Station:
 
     def status_answered(self, answer=None):
         self.preview_wanted = bool((answer or {}).get('preview'))
+        if self.scanner is not None:
+            self.scanner.preview_wanted = self.preview_wanted
 
     # ------------------------------------------------------------------------
     # Captures
@@ -717,6 +722,8 @@ class Station:
     def manual_capture(self):
         """The page's Capture button: whatever is in view, shown on the page for Add / Skip"""
         scanner = self.scanner
+        if hasattr(scanner, 'wake_for_frame'):
+            scanner.wake_for_frame(timeout=0.5)
         self.capture_number += 1
         image_path, card_image, foil_image = scanner.capture_card_image_only(self.capture_number)
         if image_path:

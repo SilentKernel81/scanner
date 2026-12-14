@@ -65,6 +65,31 @@ DISAGREE_FROM = 0.06
 FUSION_HASH_WEIGHT = 0.5
 
 
+def is_back_face_read(read_name, card):
+    """
+    Whether `read_name` matches a NON-FRONT face of a double-faced card ('Front // Back') and not its front face.
+    Used to avoid falsely rejecting back-face scans (such as Marvel Classic Comic covers on the back of DFCs)
+    against a front-face-only image index before back faces have been indexed.
+    """
+    if not read_name or not card:
+        return False
+    full_name = card.get('name') or ''
+    if ' // ' not in full_name:
+        return False
+    faces = [face.strip() for face in full_name.split(' // ') if face.strip()]
+    if len(faces) < 2:
+        return False
+    flavor_faces = [face.strip() for face in (card.get('flavor_name') or '').split(' // ')] if card.get('flavor_name') else []
+    front_flavor = flavor_faces[0] if flavor_faces else None
+    if database_names_match(read_name, {'name': faces[0], 'flavor_name': front_flavor}):
+        return False
+    for index, face in enumerate(faces[1:], start=1):
+        flavor = flavor_faces[index] if index < len(flavor_faces) else None
+        if database_names_match(read_name, {'name': face, 'flavor_name': flavor}):
+            return True
+    return False
+
+
 def name_only_partly_read(read_name, card):
     """
     Whether the name the OCR read is only a FRAGMENT of the name of the card it was resolved to - the sign that the name did not confirm the card
@@ -467,6 +492,13 @@ class PrintingCheck:
             if self._coverage[0] != stamp:
                 try:
                     missing = sum(1 for printing, _address in self.database.printing_images() if index.row(printing) is None)
+                    back_fn = getattr(self.database, 'printing_back_images', None)
+                    if callable(back_fn):
+                        has_back = getattr(index, 'has_back', None)
+                        missing += sum(
+                            1 for printing, address in back_fn()
+                            if address and index.row(printing) is not None and not (callable(has_back) and has_back(printing))
+                        )
                 except Exception as e:
                     logger.debug(f"Printing check: the index's coverage could not be counted: {e}")
                     return None                                             # not remembered: asked again on the next card
@@ -485,8 +517,9 @@ class PrintingCheck:
                 self._index = image_index.ImageIndex.load(self.index_folder) if stamp is not None else None
                 self._index_stamp = stamp
                 if self._index is not None:
+                    back_note = f", {len(self._index.back_ids)} back faces" if getattr(self._index, 'back_ids', None) else ""
                     sidecar_note = ", + v2 sidecar" if getattr(self._index, 'has_embeddings', False) else ""
-                    logger.info(f"Printing check: image index loaded ({len(self._index)} printings, built {self._index.built}{sidecar_note})")
+                    logger.info(f"Printing check: image index loaded ({len(self._index)} printings{back_note}, built {self._index.built}{sidecar_note})")
             if self._index is None and not self._said_no_index:
                 self._said_no_index = True
                 logger.info("Printing check: no image index (build one with scripts/build_image_index.py): nothing is checked")
@@ -1119,8 +1152,14 @@ class PrintingCheck:
             card = cards.get(candidate['id'])
             if card:
                 found.append({'id': card['id'], 'name': card.get('name'), 'set': card.get('set'), 'set_code': card.get('set_code'), 'number': card.get('number'),
-                              'image_uri': card.get('image_uri'), 'finishes': list(card.get('finishes') or []), 'similarity': round(float(candidate['similarity']), 4)})
+                              'image_uri': card.get('image_uri'), 'back_image_uri': card.get('back_image_uri') or '',
+                              'finishes': list(card.get('finishes') or []), 'similarity': round(float(candidate['similarity']), 4)})
         return found
+
+    def has_back(self, printing_id):
+        """Whether the loaded image index has a back-face fingerprint for `printing_id`"""
+        index = self.index()
+        return bool(index is not None and index.has_back(printing_id))
 
     def contradicts(self, image, printing_id):
         """

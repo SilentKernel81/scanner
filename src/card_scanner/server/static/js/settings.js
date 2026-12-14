@@ -139,6 +139,7 @@ function connect() {
     socket = io(cameraId ? {query: {station: cameraId}} : {});
 
     socket.on('error', data => {
+        if ($('update-database').disabled) loadDatabaseState();
         if (data && data.locked) return unlockAndReconnect();
         notify((data && data.message) || 'The server refused that', 'error');
     });
@@ -178,7 +179,11 @@ function connect() {
     socket.on('ai_credential_saved', onCredentialSaved);
 
     // Card data
-    socket.on('database_update_progress', data => { $('database-progress').textContent = data.message; });
+    socket.on('database_update_progress', data => {
+        $('update-database').disabled = true;
+        $('update-database').textContent = 'Updating...';
+        $('database-progress').textContent = data.message;
+    });
     socket.on('database_update_complete', data => {
         $('update-database').disabled = false;
         $('update-database').textContent = 'Update card database';
@@ -858,6 +863,12 @@ async function loadDatabaseState() {
     if (state.updating) parts.push('an update is running');
     else if (state.update) parts.push(state.update);
     if (state.error) parts.push(`last update failed: ${state.error}`);
+    const updating = Boolean(state.updating);
+    $('update-database').disabled = updating;
+    $('update-database').textContent = updating ? 'Updating...' : 'Update card database';
+    if (!updating && $('database-progress').textContent === 'Starting the card data update...') {
+        $('database-progress').textContent = '';
+    }
     $('database-state').textContent = parts.join(' · ');
     cardDataState = state;
     overviewCardData();
@@ -1223,6 +1234,7 @@ function bindData() {
     $('update-index').addEventListener('click', async () => {
         const state = await api('/api/image_index/update', {method: 'POST', body: {}});
         if (state) showIndex(state);
+        else loadIndex();
     });
     $('stop-index').addEventListener('click', async () => {
         const state = await api('/api/image_index/stop', {method: 'POST', body: {}});

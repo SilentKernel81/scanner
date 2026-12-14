@@ -137,7 +137,8 @@ def added_card_event(game, card, finish, quantity, row_id=None):
     payload = added_payload(game, card, finish, quantity)
     fields = game.inventory_fields(card, finish)
     return {**payload, 'id': row_id, 'finish_key': finish, 'set_code': card.get('set_code') or '',
-            'rarity': card.get('rarity') or '', 'image_uri': card.get('image_uri') or '', 'price': fields['price']}
+            'rarity': card.get('rarity') or '', 'image_uri': card.get('image_uri') or '',
+            'back_image_uri': card.get('back_image_uri') or '', 'price': fields['price']}
 
 
 def scan_stats(game_id):

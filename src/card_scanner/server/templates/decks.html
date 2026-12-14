@@ -9,10 +9,10 @@
     {# Socket.IO's client, served from here and not from its CDN: the pages work on a network
        without the internet. The version is in the file's name, so a new one needs no ?v= #}
     <script src="{{ url_for('static', filename='js/vendor/socket.io-4.5.4.min.js') }}"></script>
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=65">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=72">
     {# The decks' rules are still in the collection page's stylesheet, from when they were one of its tabs #}
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/collection.css') }}?v=35">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/decks.css') }}?v=8">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/collection.css') }}?v=42">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/decks.css') }}?v=9">
 </head>
 <body>
     {% include '_icons.html' %}
@@ -140,6 +140,7 @@
                         <span id="deck-commanders"></span>
                         <span id="deck-identity"></span>
                         <select id="deck-format" class="select deck-format" title="Format"></select>
+                        <label class="chip-toggle deck-exact" id="deck-exact-label" title="Count only copies of the set this deck shows (or its Commander / Eternal companion) that no other deck has. Lands count in any set"><input type="checkbox" id="deck-exact"><span>Exact set</span></label>
                         <span id="deck-legal"></span>
                     </div>
                     <div class="deck-totals" id="deck-totals"></div>
@@ -315,7 +316,7 @@
             <div class="modal-header">
                 <div>
                     <h2 id="printing-title">Printing</h2>
-                    <div class="modal-subtitle">The printing this deck shows for the card. Any printing you own counts as owned.</div>
+                    <div class="modal-subtitle" id="printing-subtitle">The printing this deck shows for the card. Any printing you own counts as owned.</div>
                 </div>
                 <button type="button" class="close" aria-label="Close" onclick="closeModal('printing-modal')">&times;</button>
             </div>
@@ -349,12 +350,15 @@
     {% include '_value_dialog.html' %}
 
     <!-- Card image beside the row under the mouse -->
-    <img id="card-preview" class="card-preview" alt="" hidden>
+    <div id="card-preview" class="card-preview" hidden>
+        <img class="card-preview-front" alt="">
+        <img class="card-preview-back" alt="" hidden>
+    </div>
 
     {% include '_dialogs.html' %}
 
-    <script src="{{ url_for('static', filename='js/common.js') }}?v=32"></script>
-    <script src="{{ url_for('static', filename='js/library.js') }}?v=9"></script>
-    <script src="{{ url_for('static', filename='js/decks.js') }}?v=13"></script>
+    <script src="{{ url_for('static', filename='js/common.js') }}?v=33"></script>
+    <script src="{{ url_for('static', filename='js/library.js') }}?v=10"></script>
+    <script src="{{ url_for('static', filename='js/decks.js') }}?v=15"></script>
 </body>
 </html>

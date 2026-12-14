@@ -200,6 +200,11 @@ class Game:
         """
         return {}
 
+    def printing_facts(self, card_ids):
+        """{printing id: {'set', 'set_code', 'number', 'price'}}: a printing's set, and what that very printing
+        costs (its cheapest finish; None without a price) - for a deck that wants the printing it shows"""
+        return {}
+
     def buylist_prices(self, entries):
         """
         {entry id: what a shop pays for one copy} for inventory rows (dicts with 'id', 'card_id', 'finish') - only the

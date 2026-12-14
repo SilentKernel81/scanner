@@ -54,7 +54,7 @@ class Candidates(unittest.TestCase):
         self.assertLessEqual(len(found), 5)
         similarities = [c['similarity'] for c in found]
         self.assertEqual(similarities, sorted(similarities, reverse=True))
-        self.assertEqual(set(found[0]), {'id', 'name', 'set', 'set_code', 'number', 'image_uri', 'finishes', 'similarity'})
+        self.assertEqual(set(found[0]), {'id', 'name', 'set', 'set_code', 'number', 'image_uri', 'back_image_uri', 'finishes', 'similarity'})
         json.dumps(found)                                                          # plain Python values: no numpy float reaches the page
         self.assertIs(type(found[0]['similarity']), float)
 

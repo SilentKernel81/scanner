@@ -622,6 +622,13 @@ function typeGroup(entry) {
 function ownState(entry, wanted) {
     // What you have of a card this deck wants `wanted` copies of (over all its boards):
     // [kind, short mark, the explanation shown on pointing at it]
+    if (deck && deck.exact_set && typeGroup(entry) !== 'Lands') {
+        // Only copies of the deck's own set, and none another deck has: nothing is shared
+        const all = entry.owned_any > entry.owned ? ` (you own ${entry.owned_any} in all: the others are of another set or in another deck)` : '';
+        if (entry.owned >= wanted) return ['have', '✓', `You have ${entry.owned} for this deck${all}`];
+        if (entry.owned > 0) return ['partly', `${entry.owned}/${wanted}`, `You have ${entry.owned} of ${wanted} for this deck${all}`];
+        return ['none', '✕', `None of the right set is free${all}`];
+    }
     const elsewhere = totalQuantity(entry.elsewhere);
     const others = entry.elsewhere.map(other => `${other.quantity} in ${other.deck}`).join(', ');
     if (entry.owned >= wanted + elsewhere) return ['have', '✓', `You own ${entry.owned}${others ? ' - also ' + others : ''}`];
@@ -752,6 +759,8 @@ function renderDeck() {
     const art = face && face.image_uri;
     $('deck-hero').style.backgroundImage = art ? `url('${artOf(art)}')` : '';
     $('deck-hero').classList.toggle('no-art', !art);
+    $('deck-exact-label').hidden = deck.kind === 'arena';
+    $('deck-exact').checked = Boolean(deck.exact_set);
     $('deck-hero').title = face ? `Cover: ${face.name}` : '';
     // Two commanders: the banner shows one, this turns to the other
     $('deck-flip').hidden = (deck.covers || []).length < 2;
@@ -771,7 +780,8 @@ function renderDeck() {
         <span><strong>${totals.cards}</strong> cards${totals.side ? ` <small>+ ${totals.side} ${considering ? 'considered' : 'sideboard'}</small>` : ''}</span>
         ${digital ? '' : `<span><strong>${money(totals.price)}</strong> value</span>`}
         <span title="${totals.missing ? `${plural(totals.missing, 'card')} missing` : digital ? 'Every card is in your Arena collection' : 'You own every card'}"><strong>${owned}%</strong> ${digital ? 'in Arena' : 'owned'}${
-            totals.missing ? ` <small>${totals.missing} missing${digital ? '' : ', ' + money(totals.missing_price)}</small>` : ''}</span>
+            totals.missing ? ` <small>${totals.missing} missing${digital ? '' : ', ' + money(totals.missing_price)}${
+                deck.exact_set && totals.missing_unpriced ? ` + ${totals.missing_unpriced} without a price` : ''}</small>` : ''}</span>
         ${wild ? `<span title="One wildcard of a card's rarity crafts one copy. The rarity is that of the card's Arena printing (the lowest, when there are several)">to craft: ${wild}</span>` : ''}`;
     // The problems themselves, under the banner (a legal deck has its chip above and nothing here)
     $('deck-issues').innerHTML = deck.issues.map(issue => `
@@ -906,6 +916,9 @@ async function openPrintings(name, board) {
     if (!entry) return;
     printingEntry = {name, board};
     $('printing-title').textContent = name;
+    $('printing-subtitle').textContent = deck.exact_set
+        ? 'The printing this deck wants. Copies of its set (or that set\'s Commander / Eternal companion) count as owned.'
+        : 'The printing this deck shows for the card. Any printing you own counts as owned.';
     $('printing-grid').innerHTML = '<div class="hint">Loading the printings...</div>';
     $('printing-modal').classList.add('show');
     const data = await api(`/api/cards/printings?name=${encodeURIComponent(name)}`);
@@ -1232,6 +1245,10 @@ function bindBuilderEvents() {
     showDeckView();
     $('deck-name').addEventListener('change', event => saveDeckInfo({name: event.target.value}));
     $('deck-format').addEventListener('change', event => saveDeckInfo({format: event.target.value}));
+    $('deck-exact').addEventListener('change', async event => {
+        await saveDeckInfo({exact_set: event.target.checked});
+        if (deck) event.target.checked = Boolean(deck.exact_set);   // refused: back to what it is
+    });
     $('deck-import').addEventListener('click', () => openDeckModal({importInto: deck}));
     $('deck-export').addEventListener('click', () => {
         // An Arena deck is exported for Arena: its list (front names only - Arena refuses

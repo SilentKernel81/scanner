@@ -5,7 +5,7 @@
 # ============================================================================
 from flask import Response, jsonify, request
 
-from card_scanner.core import arena
+from card_scanner.core import arena, exact_set
 from card_scanner.core.database import search_key
 from card_scanner import games
 from card_scanner.core.recommendations import Unavailable
@@ -103,6 +103,10 @@ def deck_covers(deck, cards):
     return [face(best)] if best else []
 
 
+def is_land(card):
+    return 'Land' in ((card or {}).get('type_line') or '').split(' // ')[0]
+
+
 def collection_of(kind):
     """The inventory a deck of this kind counts as "owned": the digital collection (what the
     user has in MTG Arena) for an Arena deck, the collection for a deck of paper cards"""
@@ -115,6 +119,49 @@ def is_basic_land(card):
     return 'Basic' in front and 'Land' in front
 
 
+def exact_set_owned(game, deck_id=None):
+    """
+    {deck id: {search_key(card name): copies}} for the paper decks that count only their own
+    set (core/exact_set.py); None for a deck_id that is not one of them. All of them are
+    worked out together, whichever is asked for: a copy belongs to one deck. Lands are not
+    in it - they count by name, in any set (a box of lands is not sorted by set).
+    """
+    listed = [deck for deck in deck_store.list_decks(game.id) if deck['kind'] == 'paper']
+    exact = [deck_store.get(deck['id']) for deck in listed if deck['exact_set']]
+    exact = [deck for deck in exact if deck]   # None: deleted meanwhile
+    if deck_id is not None and not any(deck['id'] == deck_id for deck in exact):
+        return None
+    if not exact:
+        return {}
+    entries = [entry for deck in exact for entry in deck['cards']]
+    by_name = game.cards_by_names([entry['name'] for entry in entries])
+    shown = game.printing_facts([entry['card_id'] for entry in entries])
+    considering = commander_formats(game)
+    wanting = []
+    for deck in exact:
+        cards = {}
+        side_sets = {}
+        for entry in deck['cards']:
+            key = search_key(entry['name'])
+            if is_land(by_name.get(key)):
+                continue
+            card = cards.setdefault(key, {'quantity': 0, 'sets': []})
+            set_name = (shown.get(entry['card_id']) or {}).get('set')
+            if entry['board'] == 'side' and deck['format'] in considering:
+                if set_name:
+                    side_sets.setdefault(key, []).append(set_name)
+                continue
+            card['quantity'] += entry['quantity']
+            if set_name and set_name not in card['sets']:
+                card['sets'].append(set_name)
+        # Cards that are only on the Commander "considering" board still show free copies of their set
+        for key, names in side_sets.items():
+            if not cards[key]['sets']:
+                cards[key]['sets'] = list(dict.fromkeys(names))
+        wanting.append({'id': deck['id'], 'name': deck['name'], 'cards': cards})
+    return exact_set.allot(wanting, inventory.copies_by_set(game.id), [deck['name'] for deck in listed])
+
+
 def deck_payload(deck):
     """A deck as the page shows it: card data, copies owned, other decks wanting them, issues, totals"""
     game = games.get(deck['game'])
@@ -123,6 +170,11 @@ def deck_payload(deck):
     by_name = game.cards_by_names([card['name'] for card in deck['cards']])
     # Owned: in the collection the deck is of. And only decks of that kind want the same copies
     owned, account = arena.snapshot(arena_inventory, game.id) if kind == 'arena' else (collection_of(kind).owned_by_name(game.id), None)
+    by_any_printing = owned
+    exact = exact_set_owned(game, deck['id']) if kind == 'paper' and deck.get('exact_set') else None
+    if exact is not None:
+        owned = {**owned, **exact[deck['id']]}
+    facts = game.printing_facts([entry['card_id'] for entry in deck['cards']]) if exact is not None else {}
     needed = deck_store.needed_by_name(game.id, commander_formats(game), kind)
     # The image is the printing the deck entry was added with (a precon's own printing, the
     # search result clicked); the rest is the card's data, the same for every printing
@@ -135,6 +187,9 @@ def deck_payload(deck):
         printing = printings.get(entry['card_id']) or {}
         if payload and printing.get('image_uri'):
             payload['image_uri'] = printing['image_uri']
+        if payload and entry['card_id'] in facts and not is_land(card):
+            # A deck that wants this very printing: what it costs, not the cheapest one's price
+            payload['price'] = facts[entry['card_id']]['price']
         cards.append({
             'name': entry['name'], 'quantity': entry['quantity'], 'board': entry['board'],
             'card': payload,
@@ -142,6 +197,8 @@ def deck_payload(deck):
             'printing': {'id': entry['card_id'], 'set_code': printing.get('set_code') or '',
                          'number': printing.get('number') or ''},
             'owned': owned.get(key, 0),
+            # Every copy of the card, whatever its set and place (the same, unless exact_set)
+            'owned_any': by_any_printing.get(key, 0),
             'elsewhere': [other for other in needed.get(key, []) if other['deck_id'] != deck['id']],
         })
         checked.append({'name': entry['name'], 'quantity': entry['quantity'], 'board': entry['board'], 'card': card})
@@ -181,6 +238,8 @@ def deck_payload(deck):
         # kind: 'paper' or 'arena' - which collection "owned" was counted in; from_arena: the
         # deck came with an Arena export (the next import replaces it); wildcards: an Arena
         # deck's missing cards as what crafting them costs
+        # exact_set: 'owned' is only the copies of the deck's own set that are free for it
+        'exact_set': exact is not None,
         'kind': kind, 'from_arena': bool(deck.get('arena_id')), 'wildcards': wildcards,
         # An Arena deck: when the collection its copies and wildcards were counted in was exported from Arena (read with
         # them, arena.snapshot: never an import's date beside the copies of the one before); '' before the first import
@@ -197,6 +256,8 @@ def deck_payload(deck):
             'price': round(sum(price(first[name]) * count for name, count in wanted.items()), 2),
             'missing': sum(missing.values()),
             'missing_price': round(sum(price(first[name]) * count for name, count in missing.items()), 2),
+            # Missing copies nobody has a price for: what 'missing_price' leaves out
+            'missing_unpriced': sum(count for name, count in missing.items() if not price(first[name])),
         },
     }
 
@@ -242,6 +303,7 @@ def decks_collection():
     if request.method == 'GET':
         # Each deck counts what is owned in the collection it is of (collection_of)
         owned_in = {'paper': inventory.owned_by_name(game.id), 'arena': arena_inventory.owned_by_name(game.id)}
+        exact = exact_set_owned(game)
         considering = commander_formats(game)
         listed, entries_of = [], {}   # entries_of: deck id -> its entries, for the tiles' pictures
         for deck in deck_store.list_decks(game.id):
@@ -276,6 +338,8 @@ def decks_collection():
             deck['commander_cards'] = [{'name': card['name'], 'image_uri': card['image_uri'], 'identity': card['identity']}
                                        for card in known if card['board'] == 'commander']
             wanted, owned = deck.pop('_wanted'), owned_in[deck['kind']]
+            if deck['id'] in exact:
+                owned = {**owned, **exact[deck['id']]}
             basics = {card['name'] for card in known if is_basic_land(card)} if deck['kind'] == 'arena' else set()
             have = sum(count if name in basics else min(count, owned.get(search_key(name), 0)) for name, count in wanted.items())
             total = sum(wanted.values())
@@ -330,7 +394,13 @@ def deck_item(deck_id):
         cover = str(data['cover']) if data.get('cover') is not None else None
         if cover and not any(card['name'] == cover for card in deck['cards']):
             return jsonify({'success': False, 'error': f'{cover} is not in this deck'}), 400
-        deck_store.update(deck_id, name=name, deck_format=deck_format, notes=notes, cover=cover)
+        # exact_set: count only the copies of the deck's own set (core/exact_set.py)
+        exact = data.get('exact_set')
+        if exact is not None and not isinstance(exact, bool):
+            return jsonify({'success': False, 'error': 'exact_set is true or false'}), 400
+        if exact and deck['kind'] != 'paper':
+            return jsonify({'success': False, 'error': 'Only a deck of paper cards can count its own set only'}), 400
+        deck_store.update(deck_id, name=name, deck_format=deck_format, notes=notes, cover=cover, exact_set=exact)
         deck = deck_store.get(deck_id)
     return jsonify({'success': True, 'deck': deck_payload(deck)})
 
@@ -416,11 +486,26 @@ def deck_export(deck_id, kind):
     entries = deck['cards']
     if kind == 'buylist':
         owned = collection_of(deck.get('kind')).owned_by_name(game.id)
+        exact = exact_set_owned(game, deck['id']) if deck.get('exact_set') and deck['kind'] == 'paper' else None
+        considering = commander_formats(game)
+        played = [entry for entry in entries if not (entry['board'] == 'side' and deck['format'] in considering)]
+        printing = {}
+        if exact is not None:
+            # The printing to buy with each non-land card: "1 Elvish Archdruid (HOC) 204"
+            owned = {**owned, **exact[deck['id']]}
+            by_name = game.cards_by_names([entry['name'] for entry in played])
+            facts = game.printing_facts([entry['card_id'] for entry in played])
+            for entry in played:
+                if is_land(by_name.get(search_key(entry['name']))):
+                    continue
+                fact = facts.get(entry['card_id'])
+                if fact and fact.get('set_code'):
+                    number = f" {fact['number']}" if fact.get('number') else ''
+                    printing[entry['name']] = f" ({fact['set_code'].upper()}){number}"
         wanted = {}
-        for entry in entries:
-            if not (entry['board'] == 'side' and deck['format'] in commander_formats(game)):
-                wanted[entry['name']] = wanted.get(entry['name'], 0) + entry['quantity']
-        lines = [f"{count - owned.get(search_key(name), 0)} {name}" for name, count in sorted(wanted.items())
+        for entry in played:
+            wanted[entry['name']] = wanted.get(entry['name'], 0) + entry['quantity']
+        lines = [f"{count - owned.get(search_key(name), 0)} {name}{printing.get(name, '')}" for name, count in sorted(wanted.items())
                  if count > owned.get(search_key(name), 0)]
         text = '\n'.join(lines) + '\n'
     elif kind == 'text':

@@ -29,6 +29,11 @@ function inArena() {
 // What Card Kingdom offered (/api/inventory's `buylist`: one copy, None without an offer - core/prices.py BUYLIST).
 // Always in US dollars, whatever price source the values are in: never through money(), which follows that source
 const BUYLIST_SHOP = 'Card Kingdom';
+const SELL_RATES = [0, 50, 55, 60, 65, 70, 75, 80, 85, 90];
+const savedSellRate = parseInt(recall('collectionSellRate', '70'), 10);
+let sellRatePct = SELL_RATES.includes(savedSellRate) ? savedSellRate : 70;
+const storeSellValue = amount => amount * (sellRatePct / 100);
+const storeSellText = amount => sellRatePct ? `${sellRatePct}%: ${money(storeSellValue(amount))}` : '';
 // The offers are of one day - /api/inventory's `buylist_date`, MTGJSON's date of the shops' prices in use - and are kept
 // until the next price update: a failed or switched-off update leaves them as they were. So they are always said with
 // their date, never as "today", and older than this many days they are called old (MTGJSON publishes every day)
@@ -175,6 +180,7 @@ let shown = [];             // after filters and sort
 let pageSize = PAGE_SIZES.includes(parseInt(recall('collectionPageSize', ''))) ? parseInt(recall('collectionPageSize', '')) : 100;
 let page = 0;               // of shown, pageSize entries each
 let selected = new Set();   // entry ids
+const flippedCards = new Set();   // grid cards currently showing their back face
 let lastPicked = null;      // the entry ticked or unticked last: a shift-click reaches from it to the clicked one
 let savedFilters = recallFilters();   // until the first load has filled the lists to choose from
 let filterColors = new Set(savedFilters.colors);
@@ -677,10 +683,19 @@ function waiting(card) {
 
 function gridCardHtml(card) {
     const image = (card.details && card.details.image_uri) || (card.captures[0] && card.captures[0].url);
+    const backImage = (card.details && card.details.back_image_uri) || '';
+    const flipped = Boolean(backImage && flippedCards.has(card.id));
+    const shownImage = flipped ? backImage : image;
+    const flipBtn = backImage
+        ? `<button type="button" class="face-flip${flipped ? ' is-back' : ''}" title="${flipped ? 'Show front face' : 'Show back face'}" aria-label="Flip card face"><svg class="icon"><use href="#i-refresh"/></svg></button>`
+        : '';
     return `
         <div class="grid-card ${selected.has(card.id) ? 'is-selected' : ''} ${waiting(card) ? 'is-pending' : ''}" data-id="${card.id}">
-            ${image ? `<img src="${escapeHtml(image)}" alt="${escapeHtml(card.name)}" loading="lazy">`
-                    : `<div class="no-image">${escapeHtml(card.name)}</div>`}
+            <div class="grid-card-art">
+                ${shownImage ? `<img src="${escapeHtml(shownImage)}" alt="${escapeHtml(card.name)}" loading="lazy">`
+                             : `<div class="no-image">${escapeHtml(card.name)}</div>`}
+                ${flipBtn}
+            </div>
             <input type="checkbox" class="row-check" ${selected.has(card.id) ? 'checked' : ''} aria-label="Select">
             ${card.quantity > 1 ? `<span class="grid-qty">${card.quantity}×</span>` : ''}
             <div class="grid-name" title="${escapeHtml(card.name)}">${escapeHtml(card.name)}</div>
@@ -689,11 +704,28 @@ function gridCardHtml(card) {
         </div>`;
 }
 
+function toggleGridFace(card, row) {
+    const backImage = (card.details && card.details.back_image_uri) || '';
+    const frontImage = (card.details && card.details.image_uri) || (card.captures[0] && card.captures[0].url) || '';
+    if (!backImage || !frontImage) return;
+    const nowBack = !flippedCards.has(card.id);
+    if (nowBack) flippedCards.add(card.id); else flippedCards.delete(card.id);
+    const img = row.querySelector('.grid-card-art img');
+    if (img) img.src = nowBack ? backImage : frontImage;
+    const btn = row.querySelector('.face-flip');
+    if (btn) {
+        btn.classList.toggle('is-back', nowBack);
+        btn.title = nowBack ? 'Show front face' : 'Show back face';
+    }
+}
+
 function listRowHtml(card) {
     // On the left what was captured (a click opens the captures); by the buttons the card's
     // downloaded picture, small - the pointer on it shows it large (showPreview)
     const picture = (card.details && card.details.image_uri) || '';
+    const backPicture = (card.details && card.details.back_image_uri) || '';
     const image = (card.captures[0] && card.captures[0].url) || picture;
+    const backAttr = backPicture ? ` data-back-image="${escapeHtml(backPicture)}"` : '';
     // Arena view: nothing was scanned, so the picture on the left is the card's own. It is
     // the one to point at for the large picture (data-image), and the small second copy by
     // the buttons - there to compare a capture with the card - is left out
@@ -701,7 +733,7 @@ function listRowHtml(card) {
     return `
         <div class="inventory-card ${selected.has(card.id) ? 'is-selected' : ''} ${waiting(card) ? 'is-pending' : ''}" data-id="${card.id}">
             <input type="checkbox" class="row-check" ${selected.has(card.id) ? 'checked' : ''} aria-label="Select">
-            ${image ? `<button class="inventory-thumb" ${digital ? `data-image="${escapeHtml(picture)}"` : ''} title="${card.captures.length ? plural(card.captures.length, 'capture') : digital ? '' : 'Card image'}">
+            ${image ? `<button class="inventory-thumb" ${digital ? `data-image="${escapeHtml(picture)}"${backAttr}` : ''} title="${card.captures.length ? plural(card.captures.length, 'capture') : digital ? '' : 'Card image'}">
                            <img src="${escapeHtml(image)}" alt="" loading="lazy"></button>`
                     : '<div class="inventory-thumb empty" title="No image"></div>'}
             <div class="inventory-card-info">
@@ -722,8 +754,8 @@ function listRowHtml(card) {
                 <div class="inventory-timestamp" title="Scanned ${escapeHtml(card.timestamp)}">Added ${card.added_quantity ? '' : 'before '}${escapeHtml(card.added_at.slice(0, 16))}${card.added_quantity && card.added_quantity < card.quantity ? ` (+${card.added_quantity})` : ''}</div>
             </div>
             <div class="inventory-card-actions">
-                ${picture && !digital ? `<span class="card-peek" data-image="${escapeHtml(picture)}" title="The card's picture - rest the pointer here to see it large">
-                                 <img src="${escapeHtml(picture.replace('/normal/', '/small/'))}" alt="" loading="lazy"></span>` : ''}
+                ${picture && !digital ? `<span class="card-peek${backPicture ? ' is-double-faced' : ''}" data-image="${escapeHtml(picture)}"${backAttr} title="The card's picture - rest the pointer here to see it large">
+                                 <img src="${escapeHtml(picture.replace('/normal/', '/small/'))}" alt="" loading="lazy">${backPicture ? `<img src="${escapeHtml(backPicture.replace('/normal/', '/small/'))}" alt="" loading="lazy">` : ''}</span>` : ''}
                 <button class="btn-trade" title="Set aside for trading"><svg class="icon"><use href="#i-swap"/></svg></button>
                 ${card.captures.length && !digital ? `<button class="btn-review" title="Send it back to review"><svg class="icon"><use href="#i-refresh"/></svg></button>` : ''}
                 <button class="btn-edit" title="Edit"><svg class="icon"><use href="#i-edit"/></svg></button>
@@ -736,8 +768,15 @@ function renderInventory() {
     const list = $('inventory-list');
     const cards = totalQuantity(shown);
     const value = shown.reduce((sum, card) => sum + card.price * card.quantity, 0);
-    $('inventory-summary').innerHTML = `<strong>${entriesText(shown.length)}</strong> · ${plural(cards, 'card')}${inArena() ? '' : ` · <strong>${money(value)}</strong>`}`
+    $('inventory-summary').innerHTML = `<strong>${entriesText(shown.length)}</strong> · ${plural(cards, 'card')}`
+        + (inArena() ? '' : ` · <strong>${money(value)}</strong>`
+            + (sellRatePct ? ` · <span class="hint" title="${sellRatePct}% store sell value">${storeSellText(value)}</span>` : ''))
         + (shown.length !== inventory.length ? ` (of ${inventory.length})` : '');
+    const sellSelect = $('sell-rate');
+    if (sellSelect) {
+        sellSelect.hidden = inArena();
+        sellSelect.value = String(sellRatePct);
+    }
     list.classList.toggle('is-grid', inventoryView === 'grid');
     markSwitch('view-switch', 'view', inventoryView);
 
@@ -764,8 +803,11 @@ function renderInventory() {
 
 function renderBulkBar() {
     $('bulk-bar').hidden = selected.size === 0;
-    const copies = totalQuantity(inventory.filter(card => selected.has(card.id)));
-    $('bulk-count').textContent = `${entriesText(selected.size)} selected (${plural(copies, 'card')})`;
+    const picked = inventory.filter(card => selected.has(card.id));
+    const copies = totalQuantity(picked);
+    const pickedValue = picked.reduce((sum, card) => sum + card.price * card.quantity, 0);
+    $('bulk-count').textContent = `${entriesText(selected.size)} selected (${plural(copies, 'card')})`
+        + (inArena() ? '' : ` · ${money(pickedValue)}` + (sellRatePct ? ` (${storeSellText(pickedValue)})` : ''));
     $('bulk-deck').hidden = !gameInfo.deck_formats.length;
     // "Select all": ticked when every card the filters show is selected, a dash when some are
     const chosen = shown.filter(card => selected.has(card.id)).length;
@@ -1102,7 +1144,9 @@ function renderStats() {
         <div class="inventory-stat"><div class="inventory-stat-value">${number}</div><div class="inventory-stat-label">${label}</div></div>`;
     $('stats-tiles').innerHTML = tile(cards.toLocaleString(), 'Cards') + tile(inventory.length.toLocaleString(), 'Entries')
         + tile(new Set(inventory.map(card => card.name)).size.toLocaleString(), 'Different cards')
-        + (inArena() ? '' : tile(money(value), 'Total value') + tile(money(cards ? value / cards : 0), 'Average per card'));
+        + (inArena() ? '' : tile(money(value), 'Total value')
+            + (sellRatePct ? tile(money(storeSellValue(value)), `At ${sellRatePct}% (store sell)`) : '')
+            + tile(money(cards ? value / cards : 0), 'Average per card'));
     // What Card Kingdom offered: only once its buylist is downloaded (Settings > Card data > Prices) and offers for
     // something - with the offers' day, and how old they are when the prices have not been updated for a while
     const buylist = inArena() ? null : buylistTotal(inventory);
@@ -1169,8 +1213,9 @@ function tradeCardHtml(card, open) {
                    card.finish !== defaultFinish() ? finishLabel(card.finish) : '', card.condition, card.location].filter(Boolean);
     const entry = open ? inventory.find(item => item.id === card.id) : null;
     const image = entry ? cardImageUrl(entry) : '';
+    const backImage = (entry && entry.details && entry.details.back_image_uri) || '';
     return `
-        <div class="trade-row" data-row="${card.row}"${image ? ` data-image="${escapeHtml(image)}"` : ''}>
+        <div class="trade-row" data-row="${card.row}"${image ? ` data-image="${escapeHtml(image)}"` : ''}${backImage ? ` data-back-image="${escapeHtml(backImage)}"` : ''}>
             <span class="trade-qty"><strong>${card.quantity}×</strong>${open && card.entry_quantity > card.quantity ? ` <span class="hint">of ${card.entry_quantity}</span>` : ''}</span>
             <span class="trade-card"><span class="result-name">${escapeHtml(card.name)}</span> <span class="result-sub">${escapeHtml(where.join(' · '))}</span></span>
             <span class="summary">${money(card.price * card.quantity)}</span>
@@ -1208,6 +1253,7 @@ function tradeHtml(trade) {
         return {buylist: entry.buylist, buylist_as_listed: entry.buylist_as_listed, quantity: card.quantity};
     })) : null;
     const summary = `${plural(trade.quantity, 'card')} · <strong>${money(trade.value)}</strong>`
+        + (trade.value && sellRatePct ? ` <span class="hint" title="${sellRatePct}% store sell value">(${storeSellText(trade.value)})</span>` : '')
         + (offer && offer.copies ? ` · <span title="What ${BUYLIST_SHOP}'s buylist offered for the Near Mint copies among these cards ${escapeHtml(buylistWhen())} (US dollars) - worn copies are graded lower and not counted">${BUYLIST_SHOP} offered ${buylistMoney(offer.value)}${offer.copies < offer.all ? ` for ${offer.copies} of ${offer.all}` : ''}${(buylistAge() || {}).old ? ` (${buylistAge().days} days ago)` : ''}</span>` : '')
         + (receives.length ? ` · receives ${plural(trade.receive_quantity, 'card')} · <strong>${money(trade.receive_value)}</strong>` : '') + ' · '
         + (open ? `since ${escapeHtml(trade.created_at.slice(0, 10))}` : `confirmed ${escapeHtml((trade.closed_at || '').slice(0, 10))}`);
@@ -1570,6 +1616,7 @@ function renderSpare() {
     const totalValue = groups.reduce((sum, group) => sum + group.totalValue, 0);
     const offer = groups.reduce((sum, group) => ({value: sum.value + group.offer.value, copies: sum.copies + group.offer.copies}), {value: 0, copies: 0});
     $('spare-summary').innerHTML = `${plural(groups.length, 'card')} (${plural(cards.length, 'entry', 'entries')}) · ${plural(totalCopies, keep ? 'extra copy' : 'free copy', keep ? 'extra copies' : 'free copies')} · <strong>${money(totalValue)}</strong>`
+        + (totalValue && sellRatePct ? ` <span class="hint" title="${sellRatePct}% store sell value">(${storeSellText(totalValue)})</span>` : '')
         + (offer.copies ? ` · <span title="What ${BUYLIST_SHOP}'s buylist offered for Near Mint copies ${escapeHtml(buylistWhen())} (USD)">${BUYLIST_SHOP} ${buylistMoney(offer.value)}</span>` : '');
 
     const pages = Math.max(1, Math.ceil(groups.length / SPARE_PAGE));
@@ -2433,6 +2480,17 @@ function bindInventoryEvents() {
         fillFilterOptions();
         filtersChanged();
     });
+    $('sell-rate').addEventListener('change', event => {
+        const picked = parseInt(event.target.value, 10);
+        sellRatePct = SELL_RATES.includes(picked) ? picked : 70;
+        remember('collectionSellRate', String(sellRatePct));
+        renderInventory();
+        if (currentTab === 'stats') renderStats();
+        if (currentTab === 'trades') {
+            renderTrades();
+            if (currentTradeView === 'find') renderSpare();
+        }
+    });
     $('inventory-sort').addEventListener('change', event => {
         remember('collectionSort', event.target.value);
         page = 0;
@@ -2478,6 +2536,10 @@ function bindInventoryEvents() {
             // One capture: straight to it, large; several: the window of them, a click on one opens it large
             if (card.captures.length === 1) return openCaptureViewer(card.captures[0].url, `${card.name} - ${card.captures[0].captured_at}`);
             return openCaptures(card);
+        }
+        if (event.target.closest('.face-flip')) {
+            event.stopPropagation();
+            return toggleGridFace(card, row);
         }
         if (event.target.classList.contains('row-check')) return pick(card.id, event.target.checked, event.shiftKey);
         // Grid: a click on the card selects it, a double click edits it

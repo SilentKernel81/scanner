@@ -93,6 +93,9 @@ CARD_COLUMNS = [
     # card with one face): a deck list names a double-faced card by its front, and this finds it by an index (since
     # 2026-11-11, filled from the names by the start's migration - no download needed)
     ('face_name_search', 'TEXT'),
+    # The back face's normal image URI on a double-faced card (card_faces[1]['image_uris']['normal']; NULL for
+    # single-faced cards, empty until the card data is downloaded again; at the end, as ALTER TABLE appends)
+    ('back_image_uri', 'TEXT'),
 ]
 CARD_COLUMN_NAMES = [name for name, _ in CARD_COLUMNS]
 
@@ -596,9 +599,15 @@ class CardDatabase:
                 prices = card.get('prices') or {}
                 price = lambda key: float(prices[key]) if prices.get(key) else None
                 
-                # Double-faced cards keep their images on each face
-                image_uris = card.get('image_uris') or (card.get('card_faces') or [{}])[0].get('image_uris', {})
+                # Double-faced cards keep their images on each face (top-level image_uris is only absent for two-sided cards)
+                card_faces = card.get('card_faces') or []
+                image_uris = card.get('image_uris') or (card_faces[0].get('image_uris') if card_faces else None) or {}
                 image_uri = image_uris.get('normal', '')
+                back_uris = (card_faces[1].get('image_uris')
+                             if len(card_faces) > 1 and not card.get('image_uris') else None) or {}
+                back_image_uri = back_uris.get('normal') or None
+                if back_image_uri == image_uri:
+                    back_image_uri = None
                 faces = _face_fields(card)
 
                 cursor.execute(f'''
@@ -651,6 +660,7 @@ class CardDatabase:
                     1 if card.get('game_changer') else 0,
                     card.get('arena_id'),
                     front_name_key(card.get('name')),
+                    back_image_uri,
                 ))
                 
                 inserted += 1
@@ -707,9 +717,10 @@ class CardDatabase:
 
             if key and number_variants:
                 # Step 2: Name + collector number, then shortened name ("Thanos" for
-                # "Thanos, the Mad Titan") + collector number
+                # "Thanos, the Mad Titan") or back face ("The Incredible Hulk") + collector number
                 escaped_key = storage.escape_like(key)
-                for clause, value in (('= ?', key), ("LIKE ? ESCAPE '\\'", escaped_key + '%')):
+                for clause, value in (('= ?', key), ("LIKE ? ESCAPE '\\'", escaped_key + '%'),
+                                      ("LIKE ? ESCAPE '\\'", f'% // {escaped_key}%')):
                     rows = cursor.execute(f'''
                         SELECT * FROM cards
                         WHERE (name_search {clause} OR flavor_search {clause})
@@ -828,9 +839,27 @@ class CardDatabase:
             if result:
                 return self._tagged(result, 'name')
 
+            # Front face of a double-faced card ("Bruce Banner" -> "Bruce Banner // The Incredible Hulk"), indexed
+            result = cursor.execute('''
+                SELECT * FROM cards WHERE face_name_search = ?
+                ORDER BY COALESCE(legalities, '') = '{}' ASC LIMIT 1
+            ''', (key,)).fetchone()
+            if result:
+                logger.info(f"Found card via front face: {card_name} -> {result['name']}")
+                return self._tagged(result, 'name')
+
+            # Back face of a double-faced card ("The Incredible Hulk" -> "Bruce Banner // The Incredible Hulk")
+            escaped_key = storage.escape_like(key)
+            result = cursor.execute('''
+                SELECT * FROM cards WHERE name_search LIKE ? ESCAPE '\\'
+                ORDER BY COALESCE(legalities, '') = '{}' ASC LIMIT 1
+            ''', (f'% // {escaped_key}',)).fetchone()
+            if result:
+                logger.info(f"Found card via back face: {card_name} -> {result['name']}")
+                return self._tagged(result, 'name')
+
             # Shortened legendary name ("Thanos" -> "Thanos, the Mad Titan") - fuzzy
             # matching on whole names would prefer unrelated cards like "Thayan Evokers"
-            escaped_key = storage.escape_like(key)
             result = cursor.execute('''
                 SELECT * FROM cards WHERE name_search LIKE ? ESCAPE '\\' OR flavor_search LIKE ? ESCAPE '\\' LIMIT 1
             ''', (escaped_key + ',%', escaped_key + ',%')).fetchone()
@@ -848,16 +877,23 @@ class CardDatabase:
             if not fuzzy:
                 return None
 
-            # Fuzzy match against names sharing the first letters (widen if there are few)
+            # Fuzzy match against names (and individual faces of double-faced cards) sharing the first letters
             candidates = {}
             for prefix_length in (3, 2):
                 prefix = storage.escape_like(key[:prefix_length]) + '%'
                 rows = cursor.execute('''
-                    SELECT DISTINCT name, flavor_name, name_search, flavor_search FROM cards
+                    SELECT DISTINCT name, flavor_name, name_search, flavor_search, face_name_search FROM cards
                     WHERE name_search LIKE ? ESCAPE '\\' OR flavor_search LIKE ? ESCAPE '\\'
-                ''', (prefix, prefix)).fetchall()
+                       OR name_search LIKE ? ESCAPE '\\'
+                ''', (prefix, prefix, f'% // {prefix}')).fetchall()
                 for row in rows:
                     candidates[row['name_search']] = row['name']
+                    if row['face_name_search'] and row['face_name_search'] != row['name_search']:
+                        candidates.setdefault(row['face_name_search'], row['name'])
+                    if ' // ' in (row['name_search'] or ''):
+                        for face in row['name_search'].split(' // ')[1:]:
+                            if face:
+                                candidates.setdefault(face, row['name'])
                     if row['flavor_search']:
                         candidates[row['flavor_search']] = row['name']  # flavor name -> card name
                 if len(candidates) >= 50:
@@ -898,6 +934,7 @@ class CardDatabase:
             'price_foil': row['price_foil'] or 0.0,
             'price_etched': row['price_etched'] or 0.0,
             'image_uri': row['image_uri'],
+            'back_image_uri': row['back_image_uri'],
             'oracle_text': row['oracle_text'],
             'type_line': row['type_line'],
             'colors': _json_list(row['colors']),
@@ -950,6 +987,12 @@ class CardDatabase:
         (core/image_index.py) is built from. The address is None for a printing without a picture."""
         with self._lock:
             return [(row['id'], row['image_uri']) for row in self.conn.execute('SELECT id, image_uri FROM cards ORDER BY id')]
+
+    def printing_back_images(self):
+        """(Scryfall id, back-face picture address) of every double-faced printing that has one, in id order."""
+        with self._lock:
+            return [(row['id'], row['back_image_uri']) for row in self.conn.execute(
+                "SELECT id, back_image_uri FROM cards WHERE COALESCE(back_image_uri, '') != '' ORDER BY id")]
 
     def printing_frames(self):
         """{Scryfall id: frame} for pre-modern printings (1993 / 1997 / 2003), used by image_index.build to populate the shield sidecar."""

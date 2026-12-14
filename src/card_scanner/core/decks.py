@@ -30,7 +30,8 @@ DECKS_TABLE = '''
         updated_at TEXT NOT NULL,
         cover TEXT NOT NULL DEFAULT '',
         kind TEXT NOT NULL DEFAULT 'paper' CHECK (kind IN ('paper', 'arena')),
-        arena_id TEXT NOT NULL DEFAULT ''
+        arena_id TEXT NOT NULL DEFAULT '',
+        exact_set INTEGER NOT NULL DEFAULT 0 CHECK (exact_set IN (0, 1))
     )
 '''
 COVER_MIGRATION = 'deck_cover_1'
@@ -43,6 +44,9 @@ COVER_MIGRATION = 'deck_cover_1'
 # decks are never touched.
 KINDS = ('paper', 'arena')
 KIND_MIGRATION = 'deck_kind_1'
+# exact_set: 1 for a paper deck that counts only copies of its own set, each copy for one deck
+# (core/exact_set.py); 0, as every deck was before, counts a card's copies of any printing
+EXACT_MIGRATION = 'deck_exact_set_1'
 # card_id: the printing shown (image); the card itself is identified by its name. A deck's
 # cards go with the deck (ON DELETE CASCADE, on connections from storage.connect)
 DECK_CARDS_TABLE = '''
@@ -80,6 +84,7 @@ class DeckManager(storage.Transactional):
                 self.conn.execute(DECKS_TABLE.format(table='decks'))
                 storage.record(self.conn, COVER_MIGRATION, 'new file')
                 storage.record(self.conn, KIND_MIGRATION, 'new file')
+                storage.record(self.conn, EXACT_MIGRATION, 'new file')
             if not self.conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'deck_cards'").fetchone():
                 self.conn.execute(DECK_CARDS_TABLE.format(table='deck_cards'))
                 storage.record(self.conn, CONSTRAINTS_MIGRATION, 'new file')
@@ -113,20 +118,31 @@ class DeckManager(storage.Transactional):
             # of before - and the kind migration below then finds its work done
             if storage.rebuild(self.db_file, COVER_MIGRATION, [
                     ('decks', DECKS_TABLE,
-                     "SELECT id, game, name, format, notes, created_at, updated_at, '', 'paper', '' FROM decks", ())],
+                     "SELECT id, game, name, format, notes, created_at, updated_at, '', 'paper', '', 0 FROM decks", ())],
                     decks_as_they_are):
                 with self._lock:
                     storage.record(self.conn, KIND_MIGRATION, f'with {COVER_MIGRATION}')
+                    storage.record(self.conn, EXACT_MIGRATION, f'with {COVER_MIGRATION}')
                     self.conn.commit()
             # Files from before decks had a kind (2026-10-13): every deck there is a deck of
             # cards on a shelf - 'paper' - and none came from Arena. The same care as above:
             # the file copied first, one transaction, the decks compared before and after
             # (their covers too, now that they have them).
-            storage.rebuild(self.db_file, KIND_MIGRATION, [
+            if storage.rebuild(self.db_file, KIND_MIGRATION, [
                 ('decks', DECKS_TABLE,
-                 "SELECT id, game, name, format, notes, created_at, updated_at, cover, 'paper', '' FROM decks", ())],
+                 "SELECT id, game, name, format, notes, created_at, updated_at, cover, 'paper', '', 0 FROM decks", ())],
                 lambda conn: (decks_as_they_are(conn),
-                              [tuple(row) for row in conn.execute('SELECT id, cover FROM decks ORDER BY id')]))
+                              [tuple(row) for row in conn.execute('SELECT id, cover FROM decks ORDER BY id')])):
+                with self._lock:
+                    storage.record(self.conn, EXACT_MIGRATION, f'with {KIND_MIGRATION}')
+                    self.conn.commit()
+            # Files from before a deck could count its own set only (2026-12-14): every deck
+            # goes on counting by name
+            storage.rebuild(self.db_file, EXACT_MIGRATION, [
+                ('decks', DECKS_TABLE,
+                 'SELECT id, game, name, format, notes, created_at, updated_at, cover, kind, arena_id, 0 FROM decks', ())],
+                lambda conn: (decks_as_they_are(conn),
+                              [tuple(row) for row in conn.execute('SELECT id, cover, kind, arena_id FROM decks ORDER BY id')]))
 
     def _require(self, deck_id):
         if not self.conn.execute('SELECT 1 FROM decks WHERE id = ?', (deck_id,)).fetchone():
@@ -199,16 +215,18 @@ class DeckManager(storage.Transactional):
                 made.append(deck_id)
         return made
 
-    def update(self, deck_id, name=None, deck_format=None, notes=None, cover=None):
-        """Change what is given (None: as it is). cover: a card's name, or '' for none chosen"""
+    def update(self, deck_id, name=None, deck_format=None, notes=None, cover=None, exact_set=None):
+        """Change what is given (None: as it is). cover: a card's name, or '' for none chosen;
+        exact_set: whether only copies of the deck's own set count (paper decks)"""
         with self._transaction():
             deck = self.conn.execute('SELECT * FROM decks WHERE id = ?', (deck_id,)).fetchone()
             if not deck:
                 return False
-            self.conn.execute('UPDATE decks SET name = ?, format = ?, notes = ?, cover = ?, updated_at = ? WHERE id = ?', (
+            self.conn.execute('UPDATE decks SET name = ?, format = ?, notes = ?, cover = ?, exact_set = ?, updated_at = ? WHERE id = ?', (
                 (name.strip() if name is not None else '') or deck['name'], deck_format or deck['format'],
                 notes if notes is not None else deck['notes'],
-                cover if cover is not None else deck['cover'], now(), deck_id))
+                cover if cover is not None else deck['cover'],
+                int(bool(exact_set)) if exact_set is not None else deck['exact_set'], now(), deck_id))
         return True
 
     def delete(self, deck_id):
@@ -238,6 +256,8 @@ class DeckManager(storage.Transactional):
             self.import_cards(new_id, deck['cards'])
             if deck['cover']:  # the copy looks like the deck it was made from
                 self.conn.execute('UPDATE decks SET cover = ? WHERE id = ?', (deck['cover'], new_id))
+            if deck['exact_set'] and kind == 'paper':
+                self.conn.execute('UPDATE decks SET exact_set = 1 WHERE id = ?', (new_id,))
         return new_id
 
     # -- Cards ---------------------------------------------------------------

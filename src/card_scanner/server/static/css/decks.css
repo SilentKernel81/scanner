@@ -245,6 +245,19 @@
     color: var(--text);
     background: var(--surface);
 }
+/* "Exact set" beside the format: only copies of the deck's own set count */
+.deck-hero .deck-exact {
+    border-color: rgba(255, 255, 255, 0.35);
+    background-color: rgba(15, 23, 42, 0.45);
+    color: #fff;
+    font-size: 13px;
+}
+.deck-hero .deck-exact[hidden] { display: none; }
+.deck-hero .deck-exact:has(input:checked) {
+    border-color: #fff;
+    background-color: rgba(37, 99, 235, 0.75);
+    color: #fff;
+}
 .deck-chip {
     display: inline-block;
     padding: 2px 10px;

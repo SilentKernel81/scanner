@@ -3109,6 +3109,19 @@ counts against Arena; of "What can I build?" for Arena, the results of the two r
 user looked at the pages and imported through the page's button in a real browser
 (2026-10-13, a preview server on copied data).
 
+**A deck can count its own set only** (since 2026-12-14): the **Exact set** switch beside the
+format of a Physical deck (`decks.exact_set`, migration `deck_exact_set_1`; `PUT
+/api/decks/<id>` with `exact_set`). Without it a card's copies count by name, in any printing
+and place. With it (`core/exact_set.py`: `allot`; `decks_api.py`: `exact_set_owned`) a copy
+counts when its set is that of the printing the deck shows for the card or that set's
+companion - told by the set's name with " Commander" or " Eternal" after it, as the card data
+does not say which sets belong together -, it is not at a location named after another paper
+deck, and no exact-set deck made earlier took it: each copy is given out once, oldest deck
+first. Lands count by name, in any set. The prices are then those of the printing shown (its
+cheapest finish), not of the card's cheapest printing; copies without a price are counted in
+`totals.missing_unpriced`; the buy list names set and number. Not changed by it: the decks a
+collection entry is listed under (`decks_using`), search and suggestions - they go by name.
+
 **A deck's cover** is the card whose picture stands for it: the deck list shows every deck as
 that card, and the deck's banner has its art behind the name. `decks.cover` holds the name of
 the card chosen (the **Cover** button among a card's buttons; `PUT /api/decks/<id>` with

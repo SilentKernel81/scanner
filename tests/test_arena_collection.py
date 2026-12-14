@@ -269,7 +269,7 @@ class DecksOfTwoKinds(Temporary):
         conn.close()
         decks = self.decks()
         self.assertEqual([tuple(row) for row in decks.conn.execute('SELECT * FROM decks')],
-                         [(4, 'mtg', 'Elves', 'commander', 'n', '2026-10-01 10:00:00', '2026-10-02 11:00:00', 'Llanowar Elves', 'paper', '')])
+                         [(4, 'mtg', 'Elves', 'commander', 'n', '2026-10-01 10:00:00', '2026-10-02 11:00:00', 'Llanowar Elves', 'paper', '', 0)])
         self.assertTrue(storage.applied(decks.conn, KIND_MIGRATION))
         self.assertEqual(decks.create('mtg', 'New', 'standard'), 5)
 
