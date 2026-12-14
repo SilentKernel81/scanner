@@ -248,6 +248,12 @@ class Magic(Game):
                           'identity': card['color_identity'] if card['oracle_id'] else card['colors']}
                 for card_id, card in self.db.cards_by_ids(card_ids).items()}
 
+    def printing_facts(self, card_ids):
+        return {card_id: {'set': card['set'], 'set_code': card['set_code'], 'number': card['number'],
+                          'price': min((card[key] for key in ('price', 'price_foil', 'price_etched') if card.get(key)),
+                                       default=None)}
+                for card_id, card in self.db.cards_by_ids(card_ids).items()}
+
     # -- Decks ---------------------------------------------------------------
 
     def has_deck_data(self):

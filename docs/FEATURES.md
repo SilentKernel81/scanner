@@ -251,7 +251,8 @@ This one was sent back from the collection.*
 - **Checks:** deck size, copy limits, sideboard size, banned and not legal cards, and a
   commander's colour identity - each shown as an error or a warning.
 - **Ownership:** how much of each deck you own, copies already used by another deck, and which
-  cards of the collection are in no deck.
+  cards of the collection are in no deck. **Exact set** (per deck): only copies of the deck's
+  own set count, each for one deck - for rebuilding a printed deck as it was sold.
 - **Views:** columns or stacks; by type, cost or colour; a mana curve, card types and mana
   symbols; the deck's cover card; duplicate, rename, delete.
 - **Decklists:** paste a list to import it; export a deck as text, as a **buy list of the copies

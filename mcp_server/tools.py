@@ -178,7 +178,12 @@ def list_decks(api):
     """Every deck: id, name, format, commander, number of cards and how much of it you own"""
     return [{'id': item['id'], 'name': item['name'], 'format': item['format'], 'kind': item['kind'],
              'commanders': item.get('commanders') or [], 'cards': item['cards'],
-             'owned': item['owned'], 'owned_percent': item['owned_percent']} for item in deck_list(api)]
+             'owned': item['owned'], 'owned_percent': item['owned_percent'],
+             **({'exact_set': True} if item.get('exact_set') else {})} for item in deck_list(api)]
+
+
+# What 'owned' and 'missing' are for a deck with "Exact set" on (the server counts: core/exact_set.py)
+EXACT_SET = "only free copies of this deck's own set (the user's choice for it); lands count in any set"
 
 
 def get_deck(api, deck, with_card_text=False):
@@ -193,6 +198,8 @@ def get_deck(api, deck, with_card_text=False):
     answer = {'id': data['id'], 'name': data['name'], 'format': data['format'], 'kind': data['kind'],
               'notes': data.get('notes') or '', 'totals': arena_totals(data) if arena else data['totals'],
               'issues': data['issues'], 'boards': boards}
+    if data.get('exact_set'):
+        answer['owned_means'] = EXACT_SET
     if arena:
         answer.update(arena_facts(data), collection_imported=arena_imported(api, data))
     return answer
@@ -236,6 +243,8 @@ def check_deck(api, deck):
     answer = {'name': data['name'], 'format': data['format'], 'kind': data['kind'],
               'issues': data['issues'] or 'No problems found',
               'totals': arena_totals(data) if arena else data['totals']}
+    if data.get('exact_set'):
+        answer['owned_means'] = EXACT_SET
     if arena:
         answer['wildcards'] = data.get('wildcards') or {}
         answer['collection_imported'] = arena_imported(api, data)
@@ -247,16 +256,33 @@ def missing_cards(api, deck):
     data = load_deck(api, deck)
     if data.get('kind') == 'arena':
         return missing_on_arena(api, data)
+    exact = bool(data.get('exact_set'))
     wanted = {}
     for entry in data['cards']:
         if entry['board'] == 'side' and data['format'] in COMMANDER_FORMATS:
             continue   # the side board of a commander deck is not played
-        slot = wanted.setdefault(entry['name'], {'quantity': 0, 'owned': entry['owned'], 'price': (entry.get('card') or {}).get('price') or 0})
+        card = entry.get('card') or {}
+        price = card.get('price')
+        slot = wanted.setdefault(entry['name'], {'quantity': 0, 'owned': entry['owned'],
+                                                 'price': price if exact else (price or 0),
+                                                 'printing': entry.get('printing') or {},
+                                                 'land': 'Land' in (card.get('type_line') or '').split(' // ')[0]})
         slot['quantity'] += entry['quantity']
-    missing = [{'name': name, 'missing': slot['quantity'] - slot['owned'], 'price_each': slot['price']}
-               for name, slot in sorted(wanted.items()) if slot['quantity'] > slot['owned']]
-    return {'deck': data['name'], 'missing_cards': missing, 'copies_missing': sum(card['missing'] for card in missing),
-            'cost_of_the_missing': round(sum(card['missing'] * (card['price_each'] or 0) for card in missing), 2)}
+    missing = []
+    for name, slot in sorted(wanted.items()):
+        if slot['quantity'] > slot['owned']:
+            row = {'name': name, 'missing': slot['quantity'] - slot['owned'], 'price_each': slot['price']}
+            if exact and not slot['land'] and slot['printing'].get('set_code'):
+                number = f" #{slot['printing']['number']}" if slot['printing'].get('number') else ''
+                row['printing'] = f"{slot['printing']['set_code'].upper()}{number}"
+            missing.append(row)
+    unpriced = sum(card['missing'] for card in missing if not card['price_each'])
+    answer = {'deck': data['name'], **({'owned_means': EXACT_SET} if exact else {}), 'missing_cards': missing,
+              'copies_missing': sum(card['missing'] for card in missing),
+              'cost_of_the_missing': round(sum(card['missing'] * (card['price_each'] or 0) for card in missing), 2)}
+    if exact and unpriced:
+        answer['missing_unpriced'] = unpriced
+    return answer
 
 
 def missing_on_arena(api, data):

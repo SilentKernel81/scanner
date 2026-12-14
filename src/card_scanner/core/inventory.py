@@ -1512,6 +1512,14 @@ class InventoryManager(storage.Transactional):
                 owned[key] = owned.get(key, 0) + row['copies']
         return owned
 
+    def copies_by_set(self, game):
+        """[{'key': search_key(card name), 'set_name', 'location', 'quantity'}]: what core/exact_set.py gives out"""
+        with self._lock:
+            return [{'key': search_key(row['card_name']), 'set_name': row['set_name'], 'location': row['location'],
+                     'quantity': row['copies']} for row in self.conn.execute(
+                '''SELECT card_name, set_name, location, SUM(quantity) AS copies FROM inventory
+                   WHERE game = ? GROUP BY card_name, set_name, location''', (game,))]
+
     def owned_printing_by_name(self, game):
         """{search_key(card name): id of the printing owned} - the one with most copies (the
         newest of those), to show an owned card as it is on the shelf"""
